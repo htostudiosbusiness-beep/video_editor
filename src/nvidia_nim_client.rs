@@ -560,17 +560,25 @@ impl NvidiaNimClient {
                         continue;
                     }
                 };
-                // Some NIM GLM responses put the answer in `content`, while
-                // others return content=null and place it in reasoning_content.
-                // The vision path already handled this; text/script generation
-                // did not, so valid GLM completions were treated as empty.
-                let text = Self::message_text(&json).unwrap_or_default();
+                // Per the GLM-5.3-Flash NIM contract, `content` is the final
+                // answer and `reasoning_content` is only the reasoning trace.
+                // Never feed the trace back as the deliverable. If content is
+                // empty and finish_reason=length, the reasoning consumed the
+                // token budget; report that precisely and retry/fail.
+                let text = json["choices"][0]["message"]["content"]
+                    .as_str()
+                    .map(|s| s.to_string())
+                    .unwrap_or_default();
                 if text.trim().is_empty() {
                     let finish_reason = json["choices"][0]["finish_reason"]
                         .as_str()
                         .unwrap_or("unknown");
+                    let reasoning_len = json["choices"][0]["message"]["reasoning_content"]
+                        .as_str()
+                        .map(str::len)
+                        .unwrap_or(0);
                     last_err = format!(
-                        "NVIDIA NIM returned empty text (finish_reason={finish_reason})"
+                        "NVIDIA NIM returned empty content (finish_reason={finish_reason}, reasoning_chars={reasoning_len}); increase max_tokens or lower reasoning_effort"
                     )
                     .into();
                     if attempt < max_attempts - 1 {
@@ -1013,7 +1021,13 @@ impl NvidiaNimClient {
                     }
                 }
 
-                let text = Self::message_text(&json).unwrap_or_default();
+                // GLM final answers live in `content`; reasoning_content is
+                // a trace, not a deliverable. Keep this identical to the
+                // non-tool text path.
+                let text = choice["message"]["content"]
+                    .as_str()
+                    .unwrap_or("")
+                    .to_string();
 
                 if text.trim().is_empty() {
                     tracing::warn!(
