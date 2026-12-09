@@ -183,11 +183,13 @@ impl ServiceType {
         matches!(self, Self::VoiceAudio)
     }
 
-    /// Every video deliverable gets a background-music bed, regardless of
-    /// whether the service is currently ON/OFF. Audio-only and thumbnail
-    /// services are intentionally excluded.
+    /// Every generated narrative video gets a background-music bed, regardless
+    /// of whether the service is currently ON/OFF. Clipping is deliberately
+    /// excluded: its source/gameplay/commentary audio is the product, and a
+    /// forced music bed would mask it. Audio-only and thumbnail services are
+    /// also excluded.
     pub fn music_required(&self) -> bool {
-        self.expects_video()
+        self.expects_video() && !matches!(self, Self::Clipping)
     }
 }
 
@@ -2653,6 +2655,10 @@ async fn generate_execution_plan(
     // Music/SFX are part of every narrative video. The agent must choose or
     // generate a bed and place cues; narration-only is a failure.
     let tool_hints = if matches!(service_type, ServiceType::Thumbnails) {
+        tool_hints.to_string()
+    } else if matches!(service_type, ServiceType::Clipping) {
+        // Clipping keeps the source/gameplay/commentary audio. Never add a
+        // mandatory music bed here; optional SFX/captions are separate.
         tool_hints.to_string()
     } else if matches!(service_type, ServiceType::VoiceAudio) {
         format!(
