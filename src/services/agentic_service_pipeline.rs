@@ -182,6 +182,13 @@ impl ServiceType {
     pub fn expects_audio(&self) -> bool {
         matches!(self, Self::VoiceAudio)
     }
+
+    /// Every video deliverable gets a background-music bed, regardless of
+    /// whether the service is currently ON/OFF. Audio-only and thumbnail
+    /// services are intentionally excluded.
+    pub fn music_required(&self) -> bool {
+        self.expects_video()
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -288,6 +295,107 @@ async fn recover_mux_artifact(workflow_id: Uuid, pool: &sqlx::PgPool) -> Option<
         tokio::time::sleep(std::time::Duration::from_millis(500 * (attempt + 1))).await;
     }
     None
+}
+
+/// Guarantee a ducked music bed for every video deliverable. The agent may
+/// choose/generate its own bed; if it did not actually mix one, post-production
+/// generates a model-selectable bed (or the local CC fallback) and muxes it
+/// under the narration. This is service-agnostic so all OFF video workflows
+/// inherit the same behavior when they are switched back on.
+async fn ensure_background_music(
+    state: &Arc<AppState>,
+    workflow_id: Uuid,
+    service_type: ServiceType,
+    input: &ServiceInput,
+    final_path: &mut String,
+) -> Result<(), String> {
+    if !service_type.music_required() {
+        return Ok(());
+    }
+
+    // A successful agent-side add_background_music is authoritative; do not
+    // stack a second bed on top of it.
+    let already_mixed: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM app_workflow_events \
+         WHERE workflow_id = $1 AND event_type = 'tool_trace' \
+           AND message ILIKE '%add_background_music%finished%')",
+    )
+    .bind(workflow_id)
+    .fetch_one(&state.db_pool)
+    .await
+    .unwrap_or(false);
+    if already_mixed {
+        return Ok(());
+    }
+
+    let duration = crate::core::analyze_video(final_path)
+        .map_err(|e| format!("MUSIC_REQUIRED: cannot probe video duration: {e}"))?
+        .duration_seconds;
+    if duration < 1.0 {
+        return Err("MUSIC_REQUIRED: video duration is invalid".to_string());
+    }
+
+    let prompt = format!(
+        "Subtle instrumental background music for a {} video titled '{}'. \
+         {} No vocals, no hard transients; it must duck under narration.",
+        service_type.as_str(),
+        input.title,
+        input.style
+    );
+    let asset = crate::services::music_provider::generate_music_chain(
+        state.as_ref(),
+        &prompt,
+        duration,
+    )
+    .await
+    .map_err(|e| format!("MUSIC_REQUIRED: music generation failed: {e}"))?;
+
+    let music_path = format!("/tmp/vs_music_{workflow_id}.mp3");
+    std::fs::write(&music_path, &asset.bytes)
+        .map_err(|e| format!("MUSIC_REQUIRED: cannot write music bed: {e}"))?;
+    let mixed_path = format!("/tmp/vs_music_mix_{workflow_id}.mp4");
+    crate::services::music_bed::add_background_music_impl(
+        final_path,
+        &music_path,
+        &mixed_path,
+        0.18,
+        0.0,
+        1.0,
+        2.0,
+    )?;
+
+    let mixed_meta = crate::core::analyze_video(&mixed_path)
+        .map_err(|e| format!("MUSIC_REQUIRED: muxed music output cannot be probed: {e}"))?;
+    if !mixed_meta.has_video || !mixed_meta.has_audio {
+        return Err(format!(
+            "MUSIC_REQUIRED: final music mix is invalid (video={}, audio={})",
+            mixed_meta.has_video, mixed_meta.has_audio
+        ));
+    }
+
+    let _ = sqlx::query(
+        "INSERT INTO app_workflow_events (workflow_id, event_type, message, details) \
+         VALUES ($1, 'music_post_processing', $2, $3)",
+    )
+    .bind(workflow_id)
+    .bind("Background music generated and ducked under narration")
+    .bind(json!({
+        "provider": asset.provider,
+        "attribution": asset.attribution,
+        "volume": 0.18,
+        "path": mixed_path,
+    }))
+    .execute(&state.db_pool)
+    .await;
+
+    tracing::info!(
+        workflow_id = %workflow_id,
+        service = service_type.as_str(),
+        provider = %asset.provider,
+        "🎵 post-production music bed added"
+    );
+    *final_path = mixed_path;
+    Ok(())
 }
 
 pub struct AgenticServicePipeline;
@@ -989,6 +1097,7 @@ impl AgenticServicePipeline {
         Self::publish_output(
             &state,
             workflow_id,
+            service_type,
             &input,
             &output_path,
             best_score,
@@ -1106,6 +1215,7 @@ impl AgenticServicePipeline {
     async fn publish_output(
         state: &Arc<AppState>,
         workflow_id: Uuid,
+        service_type: ServiceType,
         input: &ServiceInput,
         output_path: &str,
         qa_score: i32,
@@ -1363,6 +1473,15 @@ impl AgenticServicePipeline {
                 return Err(msg);
             }
 
+            ensure_background_music(
+                state,
+                workflow_id,
+                service_type,
+                input,
+                &mut final_path,
+            )
+            .await?;
+
             let (backend, url) = storage
                 .upload_file_tracked(&final_path, &output_key)
                 .await
@@ -1504,9 +1623,22 @@ impl AgenticServicePipeline {
             lane: "interactive".to_string(),
         };
 
+        let workflow_type: Option<String> =
+            sqlx::query_scalar("SELECT workflow_type FROM app_workflows WHERE id = $1")
+                .bind(workflow_id)
+                .fetch_optional(&state.db_pool)
+                .await
+                .map_err(|e| format!("workflow service lookup failed: {e}"))?;
+        let service_type = workflow_type
+            .as_deref()
+            .and_then(|t| t.strip_prefix("agentic_"))
+            .map(ServiceType::from_normalized)
+            .unwrap_or(ServiceType::LandingPage);
+
         Self::publish_output(
             &state,
             workflow_id,
+            service_type,
             &input,
             &mux_path,
             0,
