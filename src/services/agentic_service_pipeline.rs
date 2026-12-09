@@ -373,6 +373,7 @@ async fn ensure_background_music(
         ));
     }
 
+    let provider = asset.provider.clone();
     let _ = sqlx::query(
         "INSERT INTO app_workflow_events (workflow_id, event_type, message, details) \
          VALUES ($1, 'music_post_processing', $2, $3)",
@@ -380,7 +381,7 @@ async fn ensure_background_music(
     .bind(workflow_id)
     .bind("Background music generated and ducked under narration")
     .bind(json!({
-        "provider": asset.provider,
+        "provider": provider.clone(),
         "attribution": asset.attribution,
         "volume": 0.18,
         "path": mixed_path,
@@ -391,7 +392,7 @@ async fn ensure_background_music(
     tracing::info!(
         workflow_id = %workflow_id,
         service = service_type.as_str(),
-        provider = %asset.provider,
+        provider = %provider,
         "🎵 post-production music bed added"
     );
     *final_path = mixed_path;
