@@ -1,5 +1,9 @@
 # Cloudflare inbound email Worker
 
+Status: **deployed** as `videosync-email-inbound`. The Email Routing rule for
+`support@videosync.ink` now invokes this Worker, which forwards to Gmail and
+posts a parsed reply to the VideoSync API.
+
 This Worker receives mail for `support@videosync.ink`, forwards it to Gmail,
 and posts a parsed reply to the VideoSync API.
 
@@ -28,7 +32,7 @@ The Worker also posts to:
 https://vs-api-pro.onrender.com/api/webhooks/email/inbound
 ```
 
-Current API token limitation: it can read Email Routing settings, but
-`GET /zones/:zone/email/routing/rules` returns `403` because the token lacks
-**Email Routing Rules:Edit**. Add that permission to the token or configure the
-route in the dashboard.
+The API token now has **Email Routing Rules:Edit**, **Workers Scripts:Edit**,
+and **Workers Routes:Edit**, so the Worker and route can be maintained through
+the API. The Worker's `EMAIL_WEBHOOK_SECRET` is the same value set on the
+Render API service.

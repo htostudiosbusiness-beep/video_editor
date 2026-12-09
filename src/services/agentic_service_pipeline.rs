@@ -219,6 +219,74 @@ impl ServiceInput {
     }
 }
 
+/// Recover the latest muxed video for a workflow. Used as the publish-time
+/// backstop when the agent selected narration.mp3 instead of the MP4 that
+/// add_audio already produced. Downloads are retried because a transient
+/// object-storage read must not downgrade a valid render to an audio failure.
+async fn recover_mux_artifact(workflow_id: Uuid, pool: &sqlx::PgPool) -> Option<String> {
+    let url: Option<String> = sqlx::query_scalar(
+        "SELECT storage_url FROM workflow_artifacts \
+         WHERE workflow_id = $1 AND stage = 'mux' AND storage_url IS NOT NULL \
+         ORDER BY updated_at DESC LIMIT 1",
+    )
+    .bind(workflow_id)
+    .fetch_optional(pool)
+    .await
+    .ok()
+    .flatten()?;
+
+    let valid = |path: &str| {
+        crate::core::analyze_video(path)
+            .map(|meta| meta.has_video && meta.duration_seconds >= 3.0)
+            .unwrap_or(false)
+            && flat_video_reject(path).is_none()
+    };
+
+    if let Some(local) = crate::cloud_storage::lookup_local_artifact(&url) {
+        if valid(&local) {
+            return Some(local);
+        }
+    }
+
+    let local = format!("/tmp/vs_dl/final_mux_{workflow_id}.mp4");
+    let _ = std::fs::create_dir_all("/tmp/vs_dl");
+    for attempt in 0..3 {
+        match reqwest::get(&url).await {
+            Ok(resp) if resp.status().is_success() => match resp.bytes().await {
+                Ok(bytes) if bytes.len() > 50_000 => {
+                    if tokio::fs::write(&local, &bytes).await.is_ok() && valid(&local) {
+                        tracing::warn!(
+                            workflow_id = %workflow_id,
+                            %url,
+                            "recover_mux_artifact: downloaded and validated mux"
+                        );
+                        return Some(local);
+                    }
+                }
+                Ok(_) => {}
+                Err(e) => tracing::warn!(
+                    workflow_id = %workflow_id,
+                    attempt = attempt + 1,
+                    "recover_mux_artifact: read failed: {e}"
+                ),
+            },
+            Ok(resp) => tracing::warn!(
+                workflow_id = %workflow_id,
+                attempt = attempt + 1,
+                status = %resp.status(),
+                "recover_mux_artifact: download returned non-success"
+            ),
+            Err(e) => tracing::warn!(
+                workflow_id = %workflow_id,
+                attempt = attempt + 1,
+                "recover_mux_artifact: download failed: {e}"
+            ),
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(500 * (attempt + 1))).await;
+    }
+    None
+}
+
 pub struct AgenticServicePipeline;
 
 impl AgenticServicePipeline {
@@ -917,6 +985,7 @@ impl AgenticServicePipeline {
 
         Self::publish_output(
             &state,
+            workflow_id,
             &input,
             &output_path,
             best_score,
@@ -1033,6 +1102,7 @@ impl AgenticServicePipeline {
 
     async fn publish_output(
         state: &Arc<AppState>,
+        workflow_id: Uuid,
         input: &ServiceInput,
         output_path: &str,
         qa_score: i32,
@@ -1045,6 +1115,44 @@ impl AgenticServicePipeline {
             input.service_filename()
         );
         let mut final_path = output_path.to_string();
+
+        // A final answer can still be narration.mp3 even when add_audio
+        // produced a valid mux. Recover from the durable mux artifact instead
+        // of publishing/failing an audio-only deliverable. This is the
+        // last-line guard for both old agent runs and provider differences.
+        if is_audio_url(&final_path) {
+            match recover_mux_artifact(workflow_id, &state.db_pool).await {
+                Some(mux_path) => {
+                    tracing::warn!(
+                        workflow_id = %workflow_id,
+                        original = %final_path,
+                        recovered = %mux_path,
+                        "publish_output: recovered valid mux for audio-only final"
+                    );
+                    let details = json!({
+                        "source": "publish_mux_fallback",
+                        "original": final_path,
+                        "path": mux_path,
+                    });
+                    let _ = sqlx::query(
+                        "INSERT INTO app_workflow_events \
+                         (workflow_id, event_type, message, details) \
+                         VALUES ($1, 'output_selected', $2, $3)",
+                    )
+                    .bind(workflow_id)
+                    .bind("Publish recovered a valid mux artifact for an audio-only final")
+                    .bind(details)
+                    .execute(&state.db_pool)
+                    .await;
+                    final_path = mux_path;
+                }
+                None => {
+                    return Err(format!(
+                        "ARTIFACT_INVALID: final artifact is audio-only ({final_path}) and no valid mux artifact exists for workflow {workflow_id}. Re-run add_audio with the rendered video, then publish the muxed MP4."
+                    ));
+                }
+            }
+        }
 
         // If the agent already uploaded to cloud storage, pull it DOWN for the
         // validation backstops below — the agent's own upload path is exactly
