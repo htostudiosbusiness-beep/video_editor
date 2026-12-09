@@ -189,6 +189,10 @@ pub fn admin_routes() -> Router {
             post(api_set_delivery_zernio_targets),
         )
         .route(
+            "/api/admin/deliveries/:id/recover-mux",
+            post(admin_recover_delivery_mux),
+        )
+        .route(
             "/api/admin/portfolio-samples",
             get(api_list_portfolio_samples),
         )
@@ -8839,6 +8843,40 @@ pub struct SetDeliveryZernioTargetsRequest {
 pub struct ZernioAccountTarget {
     pub platform: String,
     pub account_id: String,
+}
+
+pub async fn admin_recover_delivery_mux(
+    Extension(state): Extension<Arc<AppState>>,
+    Path(delivery_id): Path<Uuid>,
+) -> Json<serde_json::Value> {
+    let workflow_id: Option<Uuid> =
+        sqlx::query_scalar("SELECT workflow_id FROM deliveries WHERE id = $1")
+            .bind(delivery_id)
+            .fetch_optional(&state.db_pool)
+            .await
+            .unwrap_or(None);
+    let Some(workflow_id) = workflow_id else {
+        return Json(json!({
+            "success": false,
+            "error": format!("delivery {delivery_id} has no workflow_id")
+        }));
+    };
+
+    match crate::services::AgenticServicePipeline::recover_delivery_from_mux(
+        state,
+        workflow_id,
+        delivery_id,
+    )
+    .await
+    {
+        Ok(url) => Json(json!({
+            "success": true,
+            "delivery_id": delivery_id,
+            "workflow_id": workflow_id,
+            "output_url": url
+        })),
+        Err(e) => Json(json!({"success": false, "error": e})),
+    }
 }
 
 pub async fn api_set_delivery_zernio_targets(

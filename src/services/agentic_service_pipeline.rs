@@ -1453,6 +1453,103 @@ impl AgenticServicePipeline {
         Ok(())
     }
 
+    /// Admin repair path: publish the latest validated mux for an existing
+    /// delivery without re-running the render. Used after a finalization bug
+    /// where narration.mp3 was selected even though add_audio succeeded.
+    pub async fn recover_delivery_from_mux(
+        state: Arc<AppState>,
+        workflow_id: Uuid,
+        delivery_id: Uuid,
+    ) -> Result<String, String> {
+        let row: Option<(String, String, String, f64, Option<String>, Option<Uuid>, Option<i32>)> =
+            sqlx::query_as(
+                "SELECT title, prompt, style, duration, source_url, \
+                        sourced_from_prospect_id, user_id \
+                 FROM deliveries WHERE id = $1",
+            )
+            .bind(delivery_id)
+            .fetch_optional(&state.db_pool)
+            .await
+            .map_err(|e| format!("delivery lookup failed: {e}"))?;
+        let Some((title, prompt, style, duration, source_url, prospect_id, user_id)) = row else {
+            return Err(format!("delivery {delivery_id} not found"));
+        };
+
+        let mux_path = recover_mux_artifact(workflow_id, &state.db_pool)
+            .await
+            .ok_or_else(|| {
+                format!(
+                    "no validated mux artifact found for workflow {workflow_id}; refusing to repair delivery {delivery_id}"
+                )
+            })?;
+
+        let input = ServiceInput {
+            title,
+            brief: prompt,
+            source_url,
+            style,
+            duration_seconds: duration,
+            delivery_id,
+            prospect_id,
+            session_uuid: None,
+            user_id,
+            source_table: Some("deliveries".to_string()),
+            source_record_id: Some(delivery_id),
+            idempotency_key: Some(format!("mux-repair:{delivery_id}")),
+            reference_images: Vec::new(),
+            nim_profile: None,
+            lane: "interactive".to_string(),
+        };
+
+        Self::publish_output(
+            &state,
+            workflow_id,
+            &input,
+            &mux_path,
+            0,
+            "Recovered from an already-validated mux artifact; manual review pending.",
+            0,
+        )
+        .await?;
+
+        let output_url: Option<String> =
+            sqlx::query_scalar("SELECT output_r2_url FROM deliveries WHERE id = $1")
+                .bind(delivery_id)
+                .fetch_optional(&state.db_pool)
+                .await
+                .map_err(|e| format!("delivery output lookup failed: {e}"))?;
+        let output_url = output_url.ok_or_else(|| {
+            format!("publish finished but delivery {delivery_id} has no output URL")
+        })?;
+
+        let _ = sqlx::query(
+            "UPDATE app_workflows \
+             SET status = 'completed', current_step = 'recovered_mux', \
+                 error_message = NULL, completed_at = NOW(), \
+                 last_heartbeat_at = NOW(), updated_at = NOW() \
+             WHERE id = $1",
+        )
+        .bind(workflow_id)
+        .execute(&state.db_pool)
+        .await;
+
+        let _ = sqlx::query(
+            "INSERT INTO app_workflow_events (workflow_id, event_type, message, details) \
+             VALUES ($1, 'recovered_mux', $2, $3)",
+        )
+        .bind(workflow_id)
+        .bind("Recovered delivery from validated mux artifact")
+        .bind(json!({
+            "delivery_id": delivery_id,
+            "mux_path": mux_path,
+            "output_url": output_url,
+        }))
+        .execute(&state.db_pool)
+        .await;
+
+        Ok(output_url)
+    }
+
     fn landing_page_prompt(input: &ServiceInput) -> String {
         let url = input.source_url.as_deref().unwrap_or("");
         let duration_seconds = input.duration_seconds;
