@@ -486,11 +486,106 @@ impl NvidiaNimClient {
         &self,
         prompt: &str,
     ) -> Result<String, Box<dyn std::error::Error + Send + Sync>> {
-        // GLM-5.3-Flash spends a large share of the completion budget on its
-        // reasoning trace before emitting `content`. 2048 tokens often ended
-        // with content=null and a truncated reasoning-only response, which the
-        // script tool interpreted as an unusable script.
-        self.generate_text_with_tokens(prompt, 8192).await
+        // Streaming is required for GLM-5.3-Flash: reasoning deltas arrive
+        // before the answer and a non-streaming gateway can time out while the
+        // reasoning trace is still being generated.
+        self.generate_text_streaming(prompt, 8192).await
+    }
+
+    /// Stream a text completion and return only the final `content` deltas.
+    /// `reasoning_content` is deliberately ignored: NVIDIA documents it as the
+    /// reasoning trace, while `content` is the answer.
+    async fn generate_text_streaming(
+        &self,
+        prompt: &str,
+        max_tokens: u32,
+    ) -> Result<String, Box<dyn std::error::Error + Send + Sync>> {
+        use futures::StreamExt;
+
+        let mut body = serde_json::json!({
+            "model": self.model,
+            "messages": [{"role": "user", "content": prompt}],
+            "max_tokens": max_tokens,
+            "temperature": 0.1,
+            "stream": true,
+        });
+        if let Some(effort) = self.glm_reasoning_effort() {
+            body["reasoning_effort"] = serde_json::json!(effort);
+        }
+
+        let resp = self
+            .client
+            .post(NVIDIA_NIM_ENDPOINT)
+            .header("Authorization", format!("Bearer {}", self.api_key))
+            .header("Content-Type", "application/json")
+            .json(&body)
+            .send()
+            .await
+            .map_err(|e| format!("NVIDIA NIM stream request failed: {e}"))?;
+
+        let status = resp.status();
+        if !status.is_success() {
+            let body = resp.text().await.unwrap_or_default();
+            return Err(format!("NVIDIA NIM stream error {status}: {body}").into());
+        }
+
+        let mut stream = resp.bytes_stream();
+        let mut pending = String::new();
+        let mut answer = String::new();
+        let mut reasoning_chars = 0usize;
+        let mut finish_reason = String::new();
+        let mut done = false;
+
+        while let Some(chunk) = stream.next().await {
+            let chunk = chunk.map_err(|e| format!("NVIDIA NIM stream read failed: {e}"))?;
+            pending.push_str(&String::from_utf8_lossy(&chunk));
+            loop {
+                let Some(pos) = pending.find("\n\n") else { break };
+                let event = pending[..pos].to_string();
+                pending.drain(..pos + 2);
+                for line in event.lines() {
+                    let Some(data) = line.trim_start().strip_prefix("data:") else {
+                        continue;
+                    };
+                    let data = data.trim();
+                    if data == "[DONE]" {
+                        done = true;
+                        break;
+                    }
+                    let Ok(v) = serde_json::from_str::<serde_json::Value>(data) else {
+                        continue;
+                    };
+                    let choice = &v["choices"][0];
+                    if let Some(reasoning) = choice["delta"]["reasoning_content"].as_str() {
+                        reasoning_chars += reasoning.len();
+                    }
+                    if let Some(content) = choice["delta"]["content"].as_str() {
+                        answer.push_str(content);
+                    }
+                    if let Some(reason) = choice["finish_reason"].as_str() {
+                        if !reason.is_empty() {
+                            finish_reason = reason.to_string();
+                        }
+                    }
+                }
+                if done {
+                    break;
+                }
+            }
+            if done {
+                break;
+            }
+        }
+
+        if answer.trim().is_empty() {
+            return Err(format!(
+                "NVIDIA NIM returned empty content (finish_reason={}, reasoning_chars={}); increase max_tokens or lower reasoning_effort",
+                if finish_reason.is_empty() { "stream-ended" } else { &finish_reason },
+                reasoning_chars
+            )
+            .into());
+        }
+        Ok(answer)
     }
 
     pub async fn generate_text_with_tokens(

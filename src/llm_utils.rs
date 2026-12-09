@@ -16,7 +16,10 @@ use crate::nvidia_nim_client::NvidiaNimClient;
 use crate::qwen_client::QwenClient;
 use std::time::Duration;
 
-const PROVIDER_TIMEOUT: Duration = Duration::from_secs(180);
+// GLM-5.3-Flash streams its reasoning before the answer. 180s was shorter
+// than a normal reasoning-heavy script generation; 600s matches the NIM
+// client's own text timeout and the durable script-tool budget.
+const PROVIDER_TIMEOUT: Duration = Duration::from_secs(600);
 
 macro_rules! try_provider {
     ($client:expr, $prompt:expr, $name:expr, $fallback_label:expr) => {{
