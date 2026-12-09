@@ -7845,26 +7845,44 @@ function sendFeedback(){
                 let template = r#"<script>
 (function() {
   const bar = document.createElement('div');
-  bar.style.cssText = 'margin:14px 0 4px;height:10px;border-radius:999px;background:rgba(148,163,184,0.18);overflow:hidden';
+  bar.className = 'progress-shell';
   const fill = document.createElement('div');
-  fill.style.cssText = 'height:100%;width:5%;border-radius:999px;background:linear-gradient(90deg,#6366f1,#38bdf8);transition:width .6s';
+  fill.className = 'progress-fill is-active';
   bar.appendChild(fill);
   const statusEl = document.querySelector('.status-dot');
   const statusRow = statusEl ? statusEl.closest('div') : null;
+  if (statusEl) statusEl.classList.add('is-live');
   let logEl = null;
+  let line = null;
+  let statusText = null;
   if (statusRow) {
-    const line = document.createElement('div');
+    line = document.createElement('div');
     line.id = 'agent-progress-line';
-    line.style.cssText = 'margin-top:8px;font-size:14px;color:#a5b0c8';
-    line.textContent = 'Checking production status…';
+    line.className = 'agent-status-line is-working';
+    line.setAttribute('aria-live', 'polite');
+    const liveDot = document.createElement('span');
+    liveDot.className = 'live-dot';
+    liveDot.setAttribute('aria-hidden', 'true');
+    statusText = document.createElement('span');
+    statusText.className = 'agent-status-text';
+    statusText.textContent = 'Checking production status…';
+    line.appendChild(liveDot);
+    line.appendChild(statusText);
     statusRow.parentNode.insertBefore(bar, statusRow.nextSibling);
     statusRow.parentNode.insertBefore(line, bar.nextSibling);
     logEl = document.createElement('div');
     logEl.id = 'agent-telemetry';
-    logEl.style.cssText = 'margin-top:8px;padding:8px 10px;border-radius:8px;background:rgba(0,0,0,.18);font-family:ui-monospace,monospace;font-size:11px;line-height:1.55;color:#8996b2;max-height:150px;overflow:auto';
+    logEl.className = 'activity-feed';
+    logEl.setAttribute('aria-live', 'polite');
+    logEl.setAttribute('aria-label', 'Raw agent production log');
     statusRow.parentNode.insertBefore(logEl, line.nextSibling);
   }
   const esc = s => String(s).replace(/[&<>]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;'}[c]));
+  const fmtTime = s => {
+    if (!s) return '';
+    try { return new Date(s).toLocaleTimeString([], {hour: '2-digit', minute: '2-digit', second: '2-digit'}); }
+    catch(e) { return ''; }
+  };
   let done = false;
   async function pollProgress(){
     try{
@@ -7874,21 +7892,28 @@ function sendFeedback(){
       fill.style.width = Math.max(4, Math.min(100, d.progress_pct || 0)) + '%';
       const events = Array.isArray(d.telemetry) ? d.telemetry : [];
       const latest = events[0];
-      const line = document.getElementById('agent-progress-line');
-      if(line) line.textContent = latest ? latest.message : (d.detail || 'Producing your video…');
+      const lineEl = document.getElementById('agent-progress-line');
+      if(statusText) statusText.textContent = latest ? latest.message : (d.detail || 'Producing your video…');
       if(logEl) {
-        logEl.innerHTML = events.slice(0, 12).map(e => {
-          const t = e.created_at ? new Date(e.created_at).toLocaleTimeString() : '';
-          return '<div>' + esc(t + '  ' + (e.message || '')) + '</div>';
-        }).join('');
+        const rows = events.slice(0, 12).map(e =>
+          '<div class="activity-event"><span class="activity-time">' + esc(fmtTime(e.created_at)) +
+          '</span><span class="activity-message">' + esc(e.message || '') + '</span></div>'
+        ).join('');
+        logEl.innerHTML = '<div class="activity-title"><span class="live-dot"></span> Live production log</div>' + rows;
       }
       if(d.phase === 'completed' || d.status === 'ready' || d.status === 'completed'){
         fill.style.width = '100%';
-        if(line) line.textContent = '✅ Your video is ready!';
+        fill.classList.remove('is-active');
+        if(lineEl) lineEl.classList.remove('is-working');
+        if(statusEl) statusEl.classList.remove('is-live');
+        if(statusText) statusText.textContent = '✅ Your video is ready!';
         done = true;
       }
       if(d.phase === 'failed' || d.status === 'failed'){
-        if(line) line.textContent = '⚠️ This attempt failed — leave a note below and the agent will apply it on the next attempt.';
+        fill.classList.remove('is-active');
+        if(lineEl) lineEl.classList.remove('is-working');
+        if(statusEl) statusEl.classList.remove('is-live');
+        if(statusText) statusText.textContent = '⚠️ This attempt failed — leave a note below and the agent will apply it on the next attempt.';
         done = true;
       }
     }catch(e){}
@@ -8030,6 +8055,100 @@ function sendFeedback(){
   .clip-item {{ background: #12121a; border-radius: 10px; overflow: hidden; border: 1px solid #2a2a36; }}
   .clip-item video {{ width: 100%; display: block; aspect-ratio: 16/9; background: #000; }}
   .clip-label {{ font-size: 11px; color: #9999bb; padding: 6px 10px; text-align: center; }}
+
+  /* ── Delivery page polish (shtml audit) ─────────────────────────── */
+  :root {{
+    --bg: #070b13; --panel: #101827; --panel-2: #0b1220; --line: #22304a;
+    --ink: #f4f7ff; --body: #c7d2e5; --muted: #8997b4;
+    --accent: #6d7cff; --accent-2: #38bdf8; --success: #34d399;
+    --warn: #fbbf24; --danger: #fb7185;
+    --radius: 16px; --radius-sm: 10px; --shadow: 0 24px 72px rgba(0,0,0,.38);
+  }}
+  body {{
+    background:
+      radial-gradient(900px 520px at 50% -12%, rgba(109,124,255,.16), transparent 70%),
+      var(--bg);
+    color: var(--body); padding: 32px 16px 48px;
+    -webkit-font-smoothing: antialiased;
+  }}
+  .card {{
+    max-width: 920px; background: linear-gradient(180deg, rgba(17,25,40,.98), rgba(10,16,28,.98));
+    border: 1px solid var(--line); border-radius: var(--radius);
+    box-shadow: var(--shadow); padding: clamp(20px, 4vw, 36px);
+  }}
+  .brand {{ color: var(--accent); letter-spacing: .14em; font-size: 12px; }}
+  h1 {{ color: var(--ink); font-size: clamp(20px, 3vw, 28px); letter-spacing: -.02em; }}
+  .meta {{ color: var(--muted); display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }}
+  .status-dot {{ background: var(--warn); box-shadow: 0 0 0 4px rgba(251,191,36,.10); }}
+  .status-dot.is-live {{ animation: statusPulse 2s ease-in-out infinite; }}
+  .media-wrap {{ border: 1px solid var(--line); background: #050912; }}
+  .btn-download {{ background: linear-gradient(135deg, var(--accent), #5b6cff); }}
+  .btn-download:hover {{ filter: brightness(1.08); }}
+  .btn-secondary {{ background: rgba(255,255,255,.04); border-color: var(--line); }}
+  .btn-download:focus-visible, .btn-secondary:focus-visible, input:focus-visible {{
+    outline: 2px solid var(--accent-2); outline-offset: 3px;
+  }}
+  .no-media {{ position: relative; overflow: hidden; }}
+  .no-media::after {{
+    content: ""; position: absolute; inset: 0;
+    background: linear-gradient(100deg, transparent, rgba(255,255,255,.045), transparent);
+    transform: translateX(-100%); animation: skeletonSweep 2.4s ease-in-out infinite;
+  }}
+  .progress-shell {{
+    position: relative; height: 12px; margin: 14px 0 6px; overflow: hidden;
+    border: 1px solid var(--line); border-radius: 999px; background: rgba(255,255,255,.04);
+  }}
+  .progress-fill {{
+    position: relative; height: 100%; width: 5%; border-radius: inherit;
+    background: linear-gradient(90deg, var(--accent), var(--accent-2));
+    transition: width .5s ease;
+  }}
+  .progress-fill::after {{
+    content: ""; position: absolute; inset: 0; width: 55%;
+    background: linear-gradient(90deg, transparent, rgba(255,255,255,.42), transparent);
+    transform: translateX(-120%); opacity: 0;
+  }}
+  .progress-fill.is-active::after {{ opacity: 1; animation: progressSweep 1.8s ease-in-out infinite; }}
+  .agent-status-line {{
+    display: flex; align-items: center; gap: 8px; margin-top: 10px;
+    font-size: 14px; color: var(--body);
+  }}
+  .agent-status-line.is-working {{ color: var(--ink); }}
+  .live-dot {{
+    width: 7px; height: 7px; flex: 0 0 7px; border-radius: 50%;
+    background: var(--accent-2); box-shadow: 0 0 0 4px rgba(56,189,248,.10);
+  }}
+  .is-working .live-dot, .activity-title .live-dot {{ animation: livePulse 1.8s ease-in-out infinite; }}
+  .activity-feed {{
+    margin-top: 14px; padding: 12px 14px; border: 1px solid var(--line);
+    border-radius: var(--radius-sm); background: rgba(3,7,15,.55);
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 11px; line-height: 1.7; color: var(--muted);
+    max-height: 176px; overflow: auto; scrollbar-width: thin;
+  }}
+  .activity-title {{
+    display: flex; align-items: center; gap: 7px; margin-bottom: 7px;
+    color: var(--body); font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    font-size: 11px; font-weight: 600; letter-spacing: .04em; text-transform: uppercase;
+  }}
+  .activity-event {{ display: flex; gap: 10px; padding: 3px 0; border-bottom: 1px solid rgba(255,255,255,.035); }}
+  .activity-event:last-child {{ border-bottom: 0; }}
+  .activity-time {{ color: #62708c; white-space: nowrap; font-variant-numeric: tabular-nums; }}
+  .activity-message {{ color: #aebbd1; overflow-wrap: anywhere; }}
+  @keyframes progressSweep {{ 0% {{ transform: translateX(-120%); }} 100% {{ transform: translateX(260%); }} }}
+  @keyframes livePulse {{ 0%,100% {{ opacity: .45; transform: scale(.9); }} 50% {{ opacity: 1; transform: scale(1.15); }} }}
+  @keyframes statusPulse {{ 0%,100% {{ box-shadow: 0 0 0 3px rgba(251,191,36,.08); }} 50% {{ box-shadow: 0 0 0 7px rgba(251,191,36,.03); }} }}
+  @keyframes skeletonSweep {{ 0% {{ transform: translateX(-100%); }} 60%,100% {{ transform: translateX(100%); }} }}
+  @media (max-width: 640px) {{
+    body {{ padding: 16px 10px 32px; }}
+    .card {{ border-radius: 14px; }}
+    .delivery-actions {{ align-items: stretch; }}
+    .btn-download, .btn-secondary {{ width: 100%; text-align: center; justify-content: center; }}
+    .activity-feed {{ max-height: 220px; }}
+  }}
+  @media (prefers-reduced-motion: reduce) {{
+    *, *::before, *::after {{ animation: none !important; transition: none !important; }}
+  }}
 </style>
 </head>
 <body>
