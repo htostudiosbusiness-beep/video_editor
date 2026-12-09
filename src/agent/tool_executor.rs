@@ -6007,50 +6007,12 @@ async fn execute_generate_video_script_claude(args: &Value) -> String {
             return format_video_script_result(topic, duration, style, tone, trimmed);
         }
         Err(e) => {
-            tracing::warn!(
-                "⚠️ Provider chain failed for video script ({}), falling back to Gemini",
+            tracing::warn!("⚠️ NIM video-script generation failed: {}", e);
+            return format!(
+                "❌ generate_video_script failed via NVIDIA NIM: {}. Paid Gemini/Qwen/DeepSeek fallbacks are disabled.",
                 e
             );
         }
-    }
-
-    // Last resort: the Gemini script-tuned path.
-    let api_key = match std::env::var("VIDEO_GEMINI_API_KEY")
-        .or_else(|_| std::env::var("GEMINI_API_KEY"))
-        .or_else(|_| std::env::var("GOOGLE_API_KEY"))
-    {
-        Ok(key) if !key.is_empty() => key,
-        _ => {
-            return "❌ Error: GEMINI_API_KEY or GOOGLE_API_KEY environment variable not set"
-                .to_string()
-        }
-    };
-
-    let gemini_client = crate::gemini_client::GeminiClient::new(api_key);
-
-    match gemini_client
-        .generate_video_script(
-            style,
-            topic,
-            &format!("Create a {} video about {}", style, topic),
-            duration as u32,
-            Some(tone),
-            Some(style),
-        )
-        .await
-    {
-        Ok(script) => {
-            let trimmed = script.trim();
-            if trimmed.chars().count() < 80 {
-                format!(
-                    "❌ generate_video_script failed: provider returned an empty/truncated script ({} chars). Retry with a scene-by-scene script of at least 80 characters.",
-                    trimmed.chars().count()
-                )
-            } else {
-                format_video_script_result(topic, duration, style, tone, trimmed)
-            }
-        }
-        Err(e) => format!("❌ Failed to generate video script: {}", e),
     }
 }
 
@@ -7288,50 +7250,12 @@ async fn execute_generate_video_script_gemini(args: &HashMap<String, Value>) -> 
             return format_video_script_result(topic, duration, style, tone, trimmed);
         }
         Err(e) => {
-            tracing::warn!(
-                "⚠️ Provider chain failed for video script ({}), falling back to Gemini",
+            tracing::warn!("⚠️ NIM video-script generation failed: {}", e);
+            return format!(
+                "❌ generate_video_script failed via NVIDIA NIM: {}. Paid Gemini/Qwen/DeepSeek fallbacks are disabled.",
                 e
             );
         }
-    }
-
-    // Last resort: the Gemini script-tuned path.
-    let api_key = match std::env::var("VIDEO_GEMINI_API_KEY")
-        .or_else(|_| std::env::var("GEMINI_API_KEY"))
-        .or_else(|_| std::env::var("GOOGLE_API_KEY"))
-    {
-        Ok(key) if !key.is_empty() => key,
-        _ => {
-            return "❌ Error: GEMINI_API_KEY or GOOGLE_API_KEY environment variable not set"
-                .to_string()
-        }
-    };
-
-    let gemini_client = crate::gemini_client::GeminiClient::new(api_key);
-
-    match gemini_client
-        .generate_video_script(
-            style,
-            topic,
-            &format!("Create a {} video about {}", style, topic),
-            duration as u32,
-            Some(tone),
-            Some(style),
-        )
-        .await
-    {
-        Ok(script) => {
-            let trimmed = script.trim();
-            if trimmed.chars().count() < 80 {
-                format!(
-                    "❌ generate_video_script failed: provider returned an empty/truncated script ({} chars). Retry with a scene-by-scene script of at least 80 characters.",
-                    trimmed.chars().count()
-                )
-            } else {
-                format_video_script_result(topic, duration, style, tone, trimmed)
-            }
-        }
-        Err(e) => format!("❌ Failed to generate video script: {}", e),
     }
 }
 

@@ -142,25 +142,16 @@ pub async fn generate_text_best_effort(
 pub async fn generate_video_script_best_effort(
     prompt: &str,
 ) -> Result<String, Box<dyn std::error::Error + Send + Sync>> {
-    let qwen = std::env::var("DASHSCOPE_API_KEY")
-        .ok()
-        .filter(|k| !k.trim().is_empty())
-        .map(QwenClient::new);
     let nvidia = std::env::var("NVIDIA_API_KEY")
         .ok()
         .filter(|k| !k.trim().is_empty())
         .map(NvidiaNimClient::new);
     // The shared key can be at its 40 RPM ceiling while education runs; the
-    // dedicated education key is a separate budget. Use it before falling to
-    // Qwen/DeepSeek (both currently unhealthy on this account).
+    // dedicated education key is a separate budget.
     let nvidia_education = std::env::var("NVIDIA_API_KEY_EDUCATION")
         .ok()
         .filter(|k| !k.trim().is_empty())
         .map(NvidiaNimClient::new);
-    let deepseek = std::env::var("DEEPSEEK_API_KEY")
-        .ok()
-        .filter(|k| !k.trim().is_empty())
-        .map(DeepSeekClient::new);
 
     try_provider!(
         nvidia.as_ref(),
@@ -172,15 +163,8 @@ pub async fn generate_video_script_best_effort(
         nvidia_education.as_ref(),
         prompt,
         "NVIDIA NIM education (script)",
-        "trying Qwen"
-    );
-    try_provider!(qwen.as_ref(), prompt, "Qwen (script)", "trying DeepSeek");
-    try_provider!(
-        deepseek.as_ref(),
-        prompt,
-        "DeepSeek V4 (script)",
-        "no script fallbacks left"
+        "no NVIDIA NIM fallbacks left"
     );
 
-    Err("No text provider available for script generation".into())
+    Err("NVIDIA NIM script generation failed (main and education keys)".into())
 }
