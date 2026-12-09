@@ -7851,6 +7851,7 @@ function sendFeedback(){
   bar.appendChild(fill);
   const statusEl = document.querySelector('.status-dot');
   const statusRow = statusEl ? statusEl.closest('div') : null;
+  let logEl = null;
   if (statusRow) {
     const line = document.createElement('div');
     line.id = 'agent-progress-line';
@@ -7858,16 +7859,29 @@ function sendFeedback(){
     line.textContent = 'Checking production status…';
     statusRow.parentNode.insertBefore(bar, statusRow.nextSibling);
     statusRow.parentNode.insertBefore(line, bar.nextSibling);
+    logEl = document.createElement('div');
+    logEl.id = 'agent-telemetry';
+    logEl.style.cssText = 'margin-top:8px;padding:8px 10px;border-radius:8px;background:rgba(0,0,0,.18);font-family:ui-monospace,monospace;font-size:11px;line-height:1.55;color:#8996b2;max-height:150px;overflow:auto';
+    statusRow.parentNode.insertBefore(logEl, line.nextSibling);
   }
+  const esc = s => String(s).replace(/[&<>]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;'}[c]));
   let done = false;
   async function pollProgress(){
     try{
-      const res = await fetch('__DELIVERY_ID__/progress?explain=1');
+      const res = await fetch('__DELIVERY_ID__/progress');
       const d = await res.json();
       if(!d.success) return;
       fill.style.width = Math.max(4, Math.min(100, d.progress_pct || 0)) + '%';
+      const events = Array.isArray(d.telemetry) ? d.telemetry : [];
+      const latest = events[0];
       const line = document.getElementById('agent-progress-line');
-      if(line) line.textContent = (d.explain ? '🤖 ' + d.explain : (d.detail || 'Producing your video…'));
+      if(line) line.textContent = latest ? latest.message : (d.detail || 'Producing your video…');
+      if(logEl) {
+        logEl.innerHTML = events.slice(0, 12).map(e => {
+          const t = e.created_at ? new Date(e.created_at).toLocaleTimeString() : '';
+          return '<div>' + esc(t + '  ' + (e.message || '')) + '</div>';
+        }).join('');
+      }
       if(d.phase === 'completed' || d.status === 'ready' || d.status === 'completed'){
         fill.style.width = '100%';
         if(line) line.textContent = '✅ Your video is ready!';
@@ -8287,6 +8301,9 @@ pub async fn delivery_progress(
     let mut pct: u8 = 5;
     let mut eta_minutes: i64 = 25;
     let mut eta_overrun = false;
+    let mut current_step = String::new();
+    let mut last_heartbeat_at: Option<chrono::DateTime<chrono::Utc>> = None;
+    let mut telemetry: Vec<serde_json::Value> = Vec::new();
 
     if output_ready || status == "ready" || status == "completed" {
         phase = "completed".into();
@@ -8306,16 +8323,20 @@ pub async fn delivery_progress(
                 Option<String>,
                 Option<chrono::DateTime<chrono::Utc>>,
                 Option<chrono::DateTime<chrono::Utc>>,
+                Option<chrono::DateTime<chrono::Utc>>,
             ),
         >(
-            "SELECT status, current_step, started_at, created_at FROM app_workflows WHERE id = $1",
+            "SELECT status, current_step, started_at, created_at, last_heartbeat_at \
+             FROM app_workflows WHERE id = $1",
         )
         .bind(wid)
         .fetch_optional(&state.db_pool)
         .await
         .ok()
         .flatten();
-        if let Some((wstatus, step, started_at, created_at)) = wf {
+        if let Some((wstatus, step, started_at, created_at, heartbeat)) = wf {
+            current_step = step.clone().unwrap_or_default();
+            last_heartbeat_at = heartbeat;
             let step_l = step.clone().unwrap_or_default().to_lowercase();
             if wstatus == "queued" {
                 phase = "queued".into();
@@ -8367,6 +8388,27 @@ pub async fn delivery_progress(
                 eta_overrun = over;
             }
         }
+
+        // Raw telemetry for the delivery page. These are the actual agent
+        // workflow events, not a generated explanation.
+        if let Ok(rows) = sqlx::query_as::<_, (String, String, chrono::DateTime<chrono::Utc>)>(
+            "SELECT event_type, message, created_at FROM app_workflow_events \
+             WHERE workflow_id = $1 \
+               AND event_type IN ('agent_progress','progress','tool_trace','node_completed','node_failed','orchestrator_step','music_post_processing','output_selected','failed','recovered_mux') \
+             ORDER BY created_at DESC LIMIT 20",
+        )
+        .bind(wid)
+        .fetch_all(&state.db_pool)
+        .await
+        {
+            for (event_type, message, created_at) in rows {
+                telemetry.push(serde_json::json!({
+                    "event_type": event_type,
+                    "message": message,
+                    "created_at": created_at.to_rfc3339(),
+                }));
+            }
+        }
     }
 
     // Client-visible build plan (owner directive Nov 12 2026): the planner's
@@ -8414,11 +8456,14 @@ pub async fn delivery_progress(
         "eta_minutes": eta_minutes,
         "eta_overrun": eta_overrun,
         "plan_steps": plan_steps,
+        "current_step": current_step,
+        "last_heartbeat_at": last_heartbeat_at.map(|v| v.to_rfc3339()),
+        "telemetry": telemetry,
     });
 
     let want_explain = std::env::var("DELIVERY_EXPLAIN_AGENT")
         .map(|v| v == "1" || v == "true")
-        .unwrap_or(true);
+        .unwrap_or(false);
     if want_explain {
         let cache = EXPLAIN_CACHE
             .get_or_init(|| tokio::sync::Mutex::new(std::collections::HashMap::new()))
