@@ -486,7 +486,11 @@ impl NvidiaNimClient {
         &self,
         prompt: &str,
     ) -> Result<String, Box<dyn std::error::Error + Send + Sync>> {
-        self.generate_text_with_tokens(prompt, 2048).await
+        // GLM-5.3-Flash spends a large share of the completion budget on its
+        // reasoning trace before emitting `content`. 2048 tokens often ended
+        // with content=null and a truncated reasoning-only response, which the
+        // script tool interpreted as an unusable script.
+        self.generate_text_with_tokens(prompt, 8192).await
     }
 
     pub async fn generate_text_with_tokens(
@@ -556,10 +560,24 @@ impl NvidiaNimClient {
                         continue;
                     }
                 };
-                let text = json["choices"][0]["message"]["content"]
-                    .as_str()
-                    .map(|s| s.to_string())
-                    .unwrap_or_default();
+                // Some NIM GLM responses put the answer in `content`, while
+                // others return content=null and place it in reasoning_content.
+                // The vision path already handled this; text/script generation
+                // did not, so valid GLM completions were treated as empty.
+                let text = Self::message_text(&json).unwrap_or_default();
+                if text.trim().is_empty() {
+                    let finish_reason = json["choices"][0]["finish_reason"]
+                        .as_str()
+                        .unwrap_or("unknown");
+                    last_err = format!(
+                        "NVIDIA NIM returned empty text (finish_reason={finish_reason})"
+                    )
+                    .into();
+                    if attempt < max_attempts - 1 {
+                        tokio::time::sleep(tokio::time::Duration::from_secs(2)).await;
+                    }
+                    continue;
+                }
                 return Ok(text);
             }
 
@@ -995,10 +1013,7 @@ impl NvidiaNimClient {
                     }
                 }
 
-                let text = choice["message"]["content"]
-                    .as_str()
-                    .unwrap_or("")
-                    .to_string();
+                let text = Self::message_text(&json).unwrap_or_default();
 
                 if text.trim().is_empty() {
                     tracing::warn!(
