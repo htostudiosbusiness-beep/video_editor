@@ -224,7 +224,7 @@ impl ServiceInput {
 /// add_audio already produced. Downloads are retried because a transient
 /// object-storage read must not downgrade a valid render to an audio failure.
 async fn recover_mux_artifact(workflow_id: Uuid, pool: &sqlx::PgPool) -> Option<String> {
-    let url: Option<String> = sqlx::query_scalar(
+    let url: Option<String> = sqlx::query_scalar::<_, String>(
         "SELECT storage_url FROM workflow_artifacts \
          WHERE workflow_id = $1 AND stage = 'mux' AND storage_url IS NOT NULL \
          ORDER BY updated_at DESC LIMIT 1",
@@ -233,7 +233,10 @@ async fn recover_mux_artifact(workflow_id: Uuid, pool: &sqlx::PgPool) -> Option<
     .fetch_optional(pool)
     .await
     .ok()
-    .flatten()?;
+    .flatten();
+    let Some(url) = url else {
+        return None;
+    };
 
     let valid = |path: &str| {
         crate::core::analyze_video(path)
@@ -1512,12 +1515,13 @@ impl AgenticServicePipeline {
         )
         .await?;
 
-        let output_url: Option<String> =
-            sqlx::query_scalar("SELECT output_r2_url FROM deliveries WHERE id = $1")
-                .bind(delivery_id)
-                .fetch_optional(&state.db_pool)
-                .await
-                .map_err(|e| format!("delivery output lookup failed: {e}"))?;
+        let output_url: Option<String> = sqlx::query_scalar::<_, Option<String>>(
+            "SELECT output_r2_url FROM deliveries WHERE id = $1",
+        )
+        .bind(delivery_id)
+        .fetch_one(&state.db_pool)
+        .await
+        .map_err(|e| format!("delivery output lookup failed: {e}"))?;
         let output_url = output_url.ok_or_else(|| {
             format!("publish finished but delivery {delivery_id} has no output URL")
         })?;
