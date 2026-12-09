@@ -574,7 +574,14 @@ fn hf_normalize_composition_root(html: &str, resolution: Option<&str>) -> String
                         | "metric"
                 )
             });
-            if is_text
+            // Some models wrap a scene in a timed outer clip and also put a
+            // second timed `.clip scene` inside it with absolute starts. The
+            // outer clip stays visible for the full scene, but the inner clip
+            // expires at its own short duration and renders the rest black.
+            // Rebase nested scene clips to their parent's window.
+            let is_nested_scene_clip = class.split_whitespace().any(|c| c == "clip")
+                && class.split_whitespace().any(|c| c == "scene");
+            if (is_text || is_nested_scene_clip)
                 && hf_tag_attr(tag, "data-start").is_some()
                 && hf_tag_attr(tag, "data-duration").is_some()
             {
