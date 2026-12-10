@@ -30,6 +30,12 @@ use std::sync::Arc;
 use std::time::Duration;
 use uuid::Uuid;
 
+/// Set on SIGTERM/SIGINT. Workers stop claiming new workflows so Render can
+/// drain this process without killing a fresh render. Existing work is allowed
+/// to finish; if the platform shutdown window expires, the lease recovery path
+/// requeues it for the next worker.
+static DRAINING: AtomicBool = AtomicBool::new(false);
+
 /// Per-process identity used as `claimed_by`. Stable for this boot only.
 fn instance_id() -> &'static str {
     static INSTANCE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
@@ -81,6 +87,34 @@ fn max_run_hours() -> u64 {
 
 /// Spawn the worker pool + supervisor. Called once from main.rs.
 pub fn start_pipeline_infrastructure(state: Arc<AppState>, lane: &str) {
+    // Drain before shutdown: stop claiming new work immediately, but do not
+    // abort the current workflow. Render sends SIGTERM before replacing a
+    // worker; without this handler the process died between lease renewals and
+    // the next worker re-entered the agent from the top.
+    #[cfg(unix)]
+    tokio::spawn(async move {
+        use tokio::signal::unix::{signal, SignalKind};
+        let mut term = match signal(SignalKind::terminate()) {
+            Ok(s) => s,
+            Err(e) => {
+                tracing::warn!("SIGTERM drain setup failed: {e}");
+                return;
+            }
+        };
+        let mut int = match signal(SignalKind::interrupt()) {
+            Ok(s) => s,
+            Err(e) => {
+                tracing::warn!("SIGINT drain setup failed: {e}");
+                return;
+            }
+        };
+        tokio::select! {
+            _ = term.recv() => tracing::warn!("🛑 SIGTERM received — draining pipeline worker"),
+            _ = int.recv() => tracing::warn!("🛑 SIGINT received — draining pipeline worker"),
+        }
+        DRAINING.store(true, Ordering::SeqCst);
+    });
+
     let n = worker_count();
     let lane = lane.to_string();
     for i in 0..n {
@@ -156,6 +190,12 @@ async fn supervisor_sweep(state: &Arc<AppState>) {
 async fn worker_loop(state: Arc<AppState>, worker_idx: usize, lane: &str) {
     let poll = Duration::from_secs(poll_interval_secs());
     loop {
+        if DRAINING.load(Ordering::Relaxed) {
+            tracing::warn!(
+                "worker[{worker_idx}] draining — no longer claiming new workflows"
+            );
+            return;
+        }
         let runtime = WorkflowRuntime::new(state.db_pool.clone());
 
         let claimed = match runtime
