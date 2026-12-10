@@ -299,6 +299,47 @@ async fn recover_mux_artifact(workflow_id: Uuid, pool: &sqlx::PgPool) -> Option<
     None
 }
 
+/// Download a workflow artifact URL with retries. Returns a local path only
+/// when the file is non-trivial.
+async fn download_resume_url(workflow_id: Uuid, url: &str, local: &str) -> Option<String> {
+    let _ = std::fs::create_dir_all("/tmp/vs_dl");
+    for attempt in 0..3 {
+        match reqwest::get(url).await {
+            Ok(resp) if resp.status().is_success() => match resp.bytes().await {
+                Ok(bytes) if bytes.len() > 10_000 => {
+                    if tokio::fs::write(local, &bytes).await.is_ok() {
+                        tracing::warn!(
+                            workflow_id = %workflow_id,
+                            %url,
+                            "resume: downloaded artifact"
+                        );
+                        return Some(local.to_string());
+                    }
+                }
+                Ok(_) => {}
+                Err(e) => tracing::warn!(
+                    workflow_id = %workflow_id,
+                    attempt = attempt + 1,
+                    "resume artifact read failed: {e}"
+                ),
+            },
+            Ok(resp) => tracing::warn!(
+                workflow_id = %workflow_id,
+                attempt = attempt + 1,
+                status = %resp.status(),
+                "resume artifact non-success"
+            ),
+            Err(e) => tracing::warn!(
+                workflow_id = %workflow_id,
+                attempt = attempt + 1,
+                "resume artifact download failed: {e}"
+            ),
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(500 * (attempt + 1))).await;
+    }
+    None
+}
+
 /// Fallback for resume recovery when the mux artifact cannot be re-fetched:
 /// use the already-published agent output for this delivery. This is still a
 /// durable artifact, not a regeneration.
@@ -718,6 +759,18 @@ impl AgenticServicePipeline {
         // have already completed. Resume at review/publish from the durable
         // mux instead of starting another agent turn.
         if Self::try_resume_from_mux(
+            &state,
+            &runtime,
+            workflow_id,
+            service_type,
+            &input,
+            claimed_by,
+        )
+        .await?
+        {
+            return Ok(());
+        }
+        if Self::try_resume_from_render(
             &state,
             &runtime,
             workflow_id,
@@ -1391,6 +1444,144 @@ impl AgenticServicePipeline {
             None => {
                 let _ = sqlx::query(
                     "UPDATE app_workflows SET status='completed', current_step='resumed_mux_completed', \
+                     result_summary=$1, completed_at=NOW(), updated_at=NOW() WHERE id=$2",
+                )
+                .bind(&summary)
+                .bind(workflow_id)
+                .execute(&state.db_pool)
+                .await;
+            }
+        }
+        Ok(true)
+    }
+
+    /// Resume when the worker died after the visual render and narration were
+    /// already durably uploaded, but before the mux step. This is the most
+    /// expensive loss window; muxing the existing artifacts is cheap and does
+    /// not call script or render again.
+    async fn try_resume_from_render(
+        state: &Arc<AppState>,
+        runtime: &WorkflowRuntime,
+        workflow_id: Uuid,
+        service_type: ServiceType,
+        input: &ServiceInput,
+        claimed_by: Option<&str>,
+    ) -> Result<bool, String> {
+        let stage: Option<String> = sqlx::query_scalar(
+            "SELECT metadata->>'pipeline_stage' FROM app_workflows WHERE id = $1",
+        )
+        .bind(workflow_id)
+        .fetch_optional(&state.db_pool)
+        .await
+        .map_err(|e| format!("resume render stage lookup failed: {e}"))?
+        .flatten();
+        if stage.as_deref() != Some("render_done") {
+            return Ok(false);
+        }
+
+        let render_url: Option<String> = sqlx::query_scalar::<_, String>(
+            "SELECT storage_url FROM workflow_artifacts \
+             WHERE workflow_id = $1 AND stage LIKE 'render:%' AND storage_url IS NOT NULL \
+             ORDER BY updated_at DESC LIMIT 1",
+        )
+        .bind(workflow_id)
+        .fetch_optional(&state.db_pool)
+        .await
+        .ok()
+        .flatten();
+        let narration_url: Option<String> = sqlx::query_scalar::<_, String>(
+            "SELECT storage_url FROM workflow_artifacts \
+             WHERE workflow_id = $1 AND stage LIKE 'narration%' AND storage_url IS NOT NULL \
+             ORDER BY updated_at DESC LIMIT 1",
+        )
+        .bind(workflow_id)
+        .fetch_optional(&state.db_pool)
+        .await
+        .ok()
+        .flatten();
+        let (Some(render_url), Some(narration_url)) = (render_url, narration_url) else {
+            Self::clear_pipeline_stage(state, workflow_id).await;
+            return Ok(false);
+        };
+
+        let render_path = format!("/tmp/vs_dl/resume_render_{workflow_id}.mp4");
+        let narration_path = format!("/tmp/vs_dl/resume_narration_{workflow_id}.mp3");
+        let Some(render_path) =
+            download_resume_url(workflow_id, &render_url, &render_path).await
+        else {
+            Self::clear_pipeline_stage(state, workflow_id).await;
+            return Ok(false);
+        };
+        let Some(narration_path) =
+            download_resume_url(workflow_id, &narration_url, &narration_path).await
+        else {
+            Self::clear_pipeline_stage(state, workflow_id).await;
+            return Ok(false);
+        };
+        if crate::core::analyze_video(&render_path)
+            .map(|m| !m.has_video)
+            .unwrap_or(true)
+        {
+            Self::clear_pipeline_stage(state, workflow_id).await;
+            return Ok(false);
+        }
+
+        let mux_path = format!("/tmp/vs_dl/resume_mux_{workflow_id}.mp4");
+        crate::audio::add_audio(&render_path, &narration_path, &mux_path)?;
+        let meta = crate::core::analyze_video(&mux_path)
+            .map_err(|e| format!("resume mux cannot be probed: {e}"))?;
+        if !meta.has_video || !meta.has_audio {
+            Self::clear_pipeline_stage(state, workflow_id).await;
+            return Ok(false);
+        }
+
+        let review = review_render(
+            state,
+            &mux_path,
+            &input.brief,
+            "agentic_service_video",
+            Some(input.delivery_id),
+        )
+        .await;
+        if !review.pass {
+            Self::clear_pipeline_stage(state, workflow_id).await;
+            return Ok(false);
+        }
+
+        Self::publish_output(
+            state,
+            workflow_id,
+            service_type,
+            input,
+            &mux_path,
+            review.score,
+            &review.feedback,
+            0,
+        )
+        .await?;
+
+        let summary = format!(
+            "Resumed from durable render+narration after worker restart; muxed and published with score {}/10",
+            review.score
+        );
+        match claimed_by {
+            Some(owner) => {
+                if !runtime
+                    .mark_completed_if_owned(
+                        workflow_id,
+                        owner,
+                        Some("resumed_render_completed"),
+                        &summary,
+                        json!({"resumed_from": "render_and_narration", "delivery_id": input.delivery_id}),
+                    )
+                    .await?
+                {
+                    return Err("WORKFLOW_LEASE_LOST: render resume ownership lost".to_string());
+                }
+            }
+            None => {
+                let _ = sqlx::query(
+                    "UPDATE app_workflows SET status='completed', current_step='resumed_render_completed', \
                      result_summary=$1, completed_at=NOW(), updated_at=NOW() WHERE id=$2",
                 )
                 .bind(&summary)
