@@ -2226,12 +2226,55 @@ fn extract_output_path_from_result_message(result: &str) -> Option<String> {
     Some(tail[..end].to_string())
 }
 
+/// Persist the last successful pipeline stage so a reclaimed worker can skip
+/// completed generation instead of starting the agent over.
+async fn mark_pipeline_stage(tool_name: &str, result: &str, ctx: &ToolExecutionContext) {
+    if result.starts_with("❌")
+        || result.starts_with("Error")
+        || result.to_ascii_lowercase().contains("failed")
+    {
+        return;
+    }
+    let stage = match tool_name {
+        "generate_video_script" => "script_done",
+        "generate_narration" | "generate_text_to_speech" => "narration_done",
+        "hyperframes_render" => "render_done",
+        "add_audio" => "mux_done",
+        "add_background_music" => "music_done",
+        "review_video" => "review_done",
+        _ => return,
+    };
+    let Some(workflow_id) = ctx.workflow_id else {
+        return;
+    };
+    let _ = sqlx::query(
+        "UPDATE app_workflows \
+         SET metadata = jsonb_set(COALESCE(metadata, '{}'::jsonb), '{pipeline_stage}', \
+                                  to_jsonb($2::text), true), updated_at = NOW() \
+         WHERE id = $1",
+    )
+    .bind(workflow_id)
+    .bind(stage)
+    .execute(&ctx.app_state.db_pool)
+    .await;
+    let _ = sqlx::query(
+        "INSERT INTO app_workflow_events (workflow_id, event_type, message, details) \
+         VALUES ($1, 'pipeline_stage', $2, $3)",
+    )
+    .bind(workflow_id)
+    .bind(format!("Stage completed: {stage}"))
+    .bind(serde_json::json!({"stage": stage, "tool": tool_name}))
+    .execute(&ctx.app_state.db_pool)
+    .await;
+}
+
 async fn finalize_special_tool_result_value(
     tool_name: &str,
     args: &Value,
     result: String,
     ctx: &ToolExecutionContext,
 ) -> String {
+    mark_pipeline_stage(tool_name, &result, ctx).await;
     if !result.starts_with("❌") && !result.starts_with("Error") {
         let output_path = extract_output_path_from_args(args)
             .or_else(|| extract_output_path_from_result_message(&result));
@@ -2319,6 +2362,7 @@ async fn finalize_special_tool_result_gemini(
     result: String,
     ctx: &ToolExecutionContext,
 ) -> String {
+    mark_pipeline_stage(tool_name, &result, ctx).await;
     if !result.starts_with("❌") && !result.starts_with("Error") {
         let output_path = extract_output_path_from_gemini_args(args)
             .or_else(|| extract_output_path_from_result_message(&result));

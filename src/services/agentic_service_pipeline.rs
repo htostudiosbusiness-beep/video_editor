@@ -299,6 +299,76 @@ async fn recover_mux_artifact(workflow_id: Uuid, pool: &sqlx::PgPool) -> Option<
     None
 }
 
+/// Fallback for resume recovery when the mux artifact cannot be re-fetched:
+/// use the already-published agent output for this delivery. This is still a
+/// durable artifact, not a regeneration.
+async fn recover_delivery_video(
+    workflow_id: Uuid,
+    delivery_id: Uuid,
+    pool: &sqlx::PgPool,
+) -> Option<String> {
+    let url: Option<String> = sqlx::query_scalar::<_, String>(
+        "SELECT output_r2_url FROM deliveries \
+         WHERE id = $1 AND output_r2_url IS NOT NULL AND output_r2_url <> ''",
+    )
+    .bind(delivery_id)
+    .fetch_optional(pool)
+    .await
+    .ok()
+    .flatten();
+    let Some(url) = url else {
+        return None;
+    };
+    let valid = |path: &str| {
+        crate::core::analyze_video(path)
+            .map(|meta| meta.has_video && meta.duration_seconds >= 3.0)
+            .unwrap_or(false)
+            && flat_video_reject(path).is_none()
+    };
+    if let Some(local) = crate::cloud_storage::lookup_local_artifact(&url) {
+        if valid(&local) {
+            return Some(local);
+        }
+    }
+    let local = format!("/tmp/vs_dl/resume_final_{workflow_id}.mp4");
+    let _ = std::fs::create_dir_all("/tmp/vs_dl");
+    for attempt in 0..3 {
+        match reqwest::get(&url).await {
+            Ok(resp) if resp.status().is_success() => match resp.bytes().await {
+                Ok(bytes) if bytes.len() > 50_000 => {
+                    if tokio::fs::write(&local, &bytes).await.is_ok() && valid(&local) {
+                        tracing::warn!(
+                            workflow_id = %workflow_id,
+                            %url,
+                            "recover_delivery_video: downloaded published output for resume"
+                        );
+                        return Some(local);
+                    }
+                }
+                Ok(_) => {}
+                Err(e) => tracing::warn!(
+                    workflow_id = %workflow_id,
+                    attempt = attempt + 1,
+                    "recover_delivery_video: read failed: {e}"
+                ),
+            },
+            Ok(resp) => tracing::warn!(
+                workflow_id = %workflow_id,
+                attempt = attempt + 1,
+                status = %resp.status(),
+                "recover_delivery_video: non-success"
+            ),
+            Err(e) => tracing::warn!(
+                workflow_id = %workflow_id,
+                attempt = attempt + 1,
+                "recover_delivery_video: download failed: {e}"
+            ),
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(500 * (attempt + 1))).await;
+    }
+    None
+}
+
 /// Guarantee a ducked music bed for every video deliverable. The agent may
 /// choose/generate its own bed; if it did not actually mix one, post-production
 /// generates a model-selectable bed (or the local CC fallback) and muxes it
@@ -1258,9 +1328,17 @@ impl AgenticServicePipeline {
             return Ok(false);
         }
 
-        let Some(mux_path) = recover_mux_artifact(workflow_id, &state.db_pool).await else {
-            Self::clear_pipeline_stage(state, workflow_id).await;
-            return Ok(false);
+        let mux_path = match recover_mux_artifact(workflow_id, &state.db_pool).await {
+            Some(path) => path,
+            None => match recover_delivery_video(workflow_id, input.delivery_id, &state.db_pool)
+                .await
+            {
+                Some(path) => path,
+                None => {
+                    Self::clear_pipeline_stage(state, workflow_id).await;
+                    return Ok(false);
+                }
+            },
         };
 
         let review = review_render(
@@ -1693,6 +1771,16 @@ impl AgenticServicePipeline {
             )
             .await;
         }
+
+        let _ = sqlx::query(
+            "UPDATE app_workflows \
+             SET metadata = jsonb_set(COALESCE(metadata, '{}'::jsonb), '{pipeline_stage}', \
+                                      to_jsonb('published'::text), true), updated_at = NOW() \
+             WHERE id = $1",
+        )
+        .bind(workflow_id)
+        .execute(&state.db_pool)
+        .await;
 
         Ok(())
     }
