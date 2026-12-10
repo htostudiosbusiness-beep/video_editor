@@ -315,12 +315,16 @@ async fn ensure_background_music(
         return Ok(());
     }
 
-    // A successful agent-side add_background_music is authoritative; do not
-    // stack a second bed on top of it.
+    // Only a *successful* agent-side add_background_music is authoritative.
+    // A tool_trace "finished" event is also emitted for failed calls; using it
+    // skipped the post-production bed after a failed agent mix (Online Maths,
+    // Dec 9: add_background_music failed, then the pipeline shipped narration
+    // only). Check the durable node status instead.
     let already_mixed: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM app_workflow_events \
-         WHERE workflow_id = $1 AND event_type = 'tool_trace' \
-           AND message ILIKE '%add_background_music%finished%')",
+        "SELECT EXISTS(SELECT 1 FROM app_workflow_nodes \
+         WHERE workflow_id = $1 \
+           AND node_key LIKE 'tool_exec_add_background_music%' \
+           AND status = 'completed')",
     )
     .bind(workflow_id)
     .fetch_one(&state.db_pool)
@@ -639,6 +643,22 @@ impl AgenticServicePipeline {
         let output_dir = format!("outputs/agentic_{}", input.delivery_id);
         std::fs::create_dir_all(&output_dir)
             .map_err(|e| format!("Failed to create output dir: {e}"))?;
+
+        // A worker deploy can reclaim a workflow after narration/render/mux
+        // have already completed. Resume at review/publish from the durable
+        // mux instead of starting another agent turn.
+        if Self::try_resume_from_mux(
+            &state,
+            &runtime,
+            workflow_id,
+            service_type,
+            &input,
+            claimed_by,
+        )
+        .await?
+        {
+            return Ok(());
+        }
 
         // ── PLAN-THEN-EXECUTE (§36.9 rec #1) ──
         // One cheap pre-flight LLM call emits an explicit stage plan that is
@@ -1213,6 +1233,105 @@ impl AgenticServicePipeline {
         }
 
         Ok(())
+    }
+
+    /// Resume a reclaimed workflow from its already-durable mux. The marker is
+    /// written by the lease-expiry requeue path, so this only applies to
+    /// worker recovery, not to a normal QA retry.
+    async fn try_resume_from_mux(
+        state: &Arc<AppState>,
+        runtime: &WorkflowRuntime,
+        workflow_id: Uuid,
+        service_type: ServiceType,
+        input: &ServiceInput,
+        claimed_by: Option<&str>,
+    ) -> Result<bool, String> {
+        let stage: Option<String> = sqlx::query_scalar(
+            "SELECT metadata->>'pipeline_stage' FROM app_workflows WHERE id = $1",
+        )
+        .bind(workflow_id)
+        .fetch_optional(&state.db_pool)
+        .await
+        .map_err(|e| format!("resume stage lookup failed: {e}"))?
+        .flatten();
+        if stage.as_deref() != Some("mux_done") {
+            return Ok(false);
+        }
+
+        let Some(mux_path) = recover_mux_artifact(workflow_id, &state.db_pool).await else {
+            Self::clear_pipeline_stage(state, workflow_id).await;
+            return Ok(false);
+        };
+
+        let review = review_render(
+            state,
+            &mux_path,
+            &input.brief,
+            "agentic_service_video",
+            Some(input.delivery_id),
+        )
+        .await;
+
+        if !review.pass {
+            // The mux is durable but did not pass review. Let the agent repair
+            // from the current artifacts, as a normal QA retry would.
+            Self::clear_pipeline_stage(state, workflow_id).await;
+            return Ok(false);
+        }
+
+        Self::publish_output(
+            state,
+            workflow_id,
+            service_type,
+            input,
+            &mux_path,
+            review.score,
+            &review.feedback,
+            0,
+        )
+        .await?;
+
+        let summary = format!(
+            "Resumed from durable mux after worker restart; reviewed and published with score {}/10",
+            review.score
+        );
+        match claimed_by {
+            Some(owner) => {
+                if !runtime
+                    .mark_completed_if_owned(
+                        workflow_id,
+                        owner,
+                        Some("resumed_mux_completed"),
+                        &summary,
+                        json!({"resumed_from": "mux_artifact", "delivery_id": input.delivery_id}),
+                    )
+                    .await?
+                {
+                    return Err("WORKFLOW_LEASE_LOST: resume ownership lost".to_string());
+                }
+            }
+            None => {
+                let _ = sqlx::query(
+                    "UPDATE app_workflows SET status='completed', current_step='resumed_mux_completed', \
+                     result_summary=$1, completed_at=NOW(), updated_at=NOW() WHERE id=$2",
+                )
+                .bind(&summary)
+                .bind(workflow_id)
+                .execute(&state.db_pool)
+                .await;
+            }
+        }
+        Ok(true)
+    }
+
+    async fn clear_pipeline_stage(state: &Arc<AppState>, workflow_id: Uuid) {
+        let _ = sqlx::query(
+            "UPDATE app_workflows SET metadata = COALESCE(metadata, '{}'::jsonb) - 'pipeline_stage', \
+             updated_at = NOW() WHERE id = $1",
+        )
+        .bind(workflow_id)
+        .execute(&state.db_pool)
+        .await;
     }
 
     async fn publish_output(

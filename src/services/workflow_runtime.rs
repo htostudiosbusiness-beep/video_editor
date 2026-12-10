@@ -844,6 +844,24 @@ impl WorkflowRuntime {
         .fetch_all(&self.pool)
         .await
         .map_err(|e| format!("Failed to requeue expired leases: {}", e))?;
+
+        // Preserve the position of workflows that already have a completed
+        // mux. On a worker restart these can resume at review/publish instead
+        // of re-entering the agent from the top.
+        if !ids.is_empty() {
+            let _ = sqlx::query(
+                "UPDATE app_workflows w \
+                 SET metadata = COALESCE(w.metadata, '{}'::jsonb) || \
+                     jsonb_build_object('pipeline_stage', 'mux_done'), \
+                     updated_at = NOW() \
+                 WHERE w.id = ANY($1) \
+                   AND EXISTS (SELECT 1 FROM workflow_artifacts a \
+                               WHERE a.workflow_id = w.id AND a.stage = 'mux')",
+            )
+            .bind(&ids)
+            .execute(&self.pool)
+            .await;
+        }
         Ok(ids)
     }
 
