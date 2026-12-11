@@ -4479,6 +4479,8 @@ Offer: {pitch_focus}
 Price: {price_line}
 {lead_offer_block}
 
+NON-NEGOTIABLE PRICE REQUIREMENT: The email body AND the X DM must each state the concrete price using this exact wording: {price_line}. For a studio/done-for-you prospect, explicitly say "$100-$200 for 10-30 fully produced animated videos" — do not omit the price or replace it with "affordable", "custom", or "let's talk". The only exception is if the price line is empty.
+
 IMPORTANT: For landing_page, the system can generate ANY type of animated video from a website URL (how-to, marketing, product demo, explainer, testimonial, brand story, etc.) — not just hero sections. For education, it can generate ANY type of animated educational video (math, science, coding, language, history, finance, etc.) with equations, diagrams, motion graphics, VFX, and 3D depth. Mention this breadth naturally so the prospect knows the full capability.
 {studio_block}
 
@@ -4508,7 +4510,7 @@ REMINDER: Generate a NEW, original email. Do NOT echo the tone guide. The email 
             .map(|o| format!("PRIMARY (lead with this): {}\nSECONDARY (mention as the recurring option): monthly campaign subscription that generates and posts fresh videos daily.", o))
             .unwrap_or_else(|| "PRIMARY (lead with this): monthly campaign subscription that generates and posts fresh videos daily.".to_string()),
         studio_block = if is_studio {
-            "STUDIO (done-for-you) MODE: We produce and deliver the videos for the client — they do nothing. Mention a 15-min strategy call (Calendly) and that payment is via freelance escrow (deposit upfront, release on delivery).".to_string()
+            "STUDIO (done-for-you) MODE: We produce and deliver the videos for the client — they do nothing. State the price explicitly: $100-$200 for 10-30 fully produced animated videos. Mention a 15-min strategy call (Calendly) and that payment is via freelance escrow (deposit upfront, release on delivery).".to_string()
         } else {
             String::new()
         },
