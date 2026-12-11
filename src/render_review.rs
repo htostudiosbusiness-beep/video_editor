@@ -3,16 +3,11 @@
 //! produces a file we hand back to a user or paying client.
 //!
 //! Runs after render, before return. Flow:
-//!   render_complete(url, prompt, tool) → fallback chain (Qwen-first, §52):
-//!     1. Qwen (qwen3.7-plus — FULL video native incl. audio, via DashScope
-//!        multimodal content parts; the DEFAULT multimodal reviewer).
-//!        AGENTIC reviewer (§52 GAP A): multi-turn ReAct loop with two tools —
-//!        `probe_media` (deterministic ffprobe evidence) and `finish_review`
-//!        (the verdict). Falls back to single-shot on loop failure.
-//!     2. NVIDIA NIM (images/audio only — skip video, no native support)
-//!     3. AWS Bedrock (Llama 4 Maverick — images/audio, text)
-//!     4. Gemini 2.5 Flash (full video inlineData — last resort, quota-limited)
-//!   Ollama was retired permanently (Sep 2026) — no Ollama leg.
+//!   render_complete(url, prompt, tool) → NVIDIA NIM `z-ai/glm-5.3-flash`:
+//!     - text + image input; video is sampled into frames and reviewed as
+//!       images (the hosted NIM does not accept native video).
+//!     - this is the ONLY QA reviewer. Qwen, Bedrock, and Gemini are not
+//!       called here; paid fallbacks remain disabled.
 //!   returns `{pass: bool, score, feedback, retry_hint}` → if pass, caller
 //!   hands the URL to the user; if fail + first attempt, caller retries with
 //!   the hint appended to the prompt; if fail after retry, caller still
@@ -214,12 +209,10 @@ pub struct ReviewResult {
     pub failing_section: Option<String>,
 }
 
-/// Review a rendered output using the unified Qwen-first fallback chain (§52):
-///   1. Qwen (qwen3.7-plus — FULL video native, images, audio; the default
-///      multimodal reviewer. First in the §6 fallback order, replacing Ollama.)
-///   2. NVIDIA NIM (images/audio natively; video via evenly-sampled frames)
-///   3. AWS Bedrock (images/audio/text)
-///   4. Gemini 2.5 Flash (full video inlineData, images, audio — last resort)
+/// Review a rendered output with the single approved QA model:
+/// NVIDIA NIM `z-ai/glm-5.3-flash` (text + image input; video is reviewed by
+/// evenly-sampled frames). Qwen, Bedrock, and Gemini are intentionally not
+/// called here — paid fallbacks stay off until the business enables them.
 pub async fn review_render(
     state: &Arc<AppState>,
     output_url: &str,
@@ -267,76 +260,42 @@ pub async fn review_render(
         };
     }
 
-    // 1. Try Qwen (qwen3.7-plus) — FULL video native (DashScope multimodal
-    //    content parts). First in the unified §6 fallback chain (§52 GAP C+D).
-    if let Some(qwen) = state.qwen_client.as_ref() {
-        let review = run_review_via_qwen(qwen, output_url, &prompt).await;
-        if review.score > 0 {
-            persist_review(state, tool_name, &review, delivery_id, output_url).await;
-            return review;
-        }
-    }
-
-    // 2. Try NVIDIA NIM. Images/audio go native; video is sampled into frames
-    //    because no NIM model served on this account accepts `video_url`
-    //    (Cosmos-Reason2 is 404; the chat VLMs 500/timeout on it).
+    // Single QA reviewer: NVIDIA NIM GLM-5.3-Flash. Images go native; video is
+    // sampled into frames because the hosted NIM accepts text + images, not
+    // native video. No Qwen, Bedrock, or Gemini calls in this path.
     let ext = output_url.rsplit('.').next().unwrap_or("").to_lowercase();
     let is_video = matches!(ext.as_str(), "mp4" | "mov" | "mkv" | "webm" | "avi");
-    if let Some(nim) = state.nvidia_nim_vision_client.as_ref() {
-        let review = if is_video {
-            run_review_via_nim_frames(nim, output_url, &prompt).await
-        } else {
-            run_review_via_nim(nim, output_url, &prompt).await
-        };
-        if review.score > 0 {
-            persist_review(state, tool_name, &review, delivery_id, output_url).await;
-            return review;
-        }
-    }
 
-    // 3. Try Bedrock (images/audio/text)
-    if let Some(bedrock) = state.bedrock_client.as_ref() {
-        let review = run_review_via_bedrock(bedrock, output_url, &prompt, is_video).await;
-        if review.score > 0 {
-            persist_review(state, tool_name, &review, delivery_id, output_url).await;
-            return review;
+    let review = match state.nvidia_nim_vision_client.as_ref() {
+        Some(nim) => {
+            let review = if is_video {
+                run_review_via_nim_frames(nim, output_url, &prompt).await
+            } else {
+                run_review_via_nim(nim, output_url, &prompt).await
+            };
+            if review.score == 0 {
+                tracing::warn!(
+                    "⚠️ NIM GLM-5.3-Flash QA unavailable for '{}' ({}) — accepting artifact after deterministic gate",
+                    output_url,
+                    review.feedback
+                );
+                unavailable_review(review.feedback)
+            } else {
+                review
+            }
         }
-    }
-
-    // 4. Fall back to Gemini (full video inlineData, images, audio)
-    let gemini = match state
-        .video_gemini_client
-        .as_ref()
-        .or(state.gemini_client.as_ref())
-    {
-        Some(g) => g,
         None => {
             let review = unavailable_review(
-                "no reviewer (Qwen, NIM, Bedrock, or Gemini) is configured".to_string(),
+                "NIM GLM-5.3-Flash reviewer is not configured".to_string(),
             );
             tracing::warn!(
-                "⚠️ No reviewer configured for '{}' — accepting artifact after deterministic gate",
+                "⚠️ NIM GLM-5.3-Flash reviewer not configured for '{}' — accepting artifact after deterministic gate",
                 output_url
             );
-            persist_review(state, tool_name, &review, delivery_id, output_url).await;
-            return review;
+            review
         }
     };
 
-    let review = run_review_via_gemini(gemini, output_url, &prompt).await;
-    // Every reviewer failed to return a verdict (quota/outage). The artifact
-    // already cleared the deterministic gate, so ship it and mark the review as
-    // unavailable instead of failing the delivery and burning retries.
-    let review = if review.score == 0 {
-        tracing::warn!(
-            "⚠️ All reviewers unavailable for '{}' ({}) — accepting artifact after deterministic gate",
-            output_url,
-            review.feedback
-        );
-        unavailable_review(review.feedback)
-    } else {
-        review
-    };
     persist_review(state, tool_name, &review, delivery_id, output_url).await;
     review
 }

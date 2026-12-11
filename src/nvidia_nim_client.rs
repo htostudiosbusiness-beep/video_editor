@@ -120,7 +120,7 @@ const NVIDIA_NIM_ENDPOINT: &str = "https://integrate.api.nvidia.com/v1/chat/comp
 const NVIDIA_FLUX_IMAGE_ENDPOINT: &str =
     "https://ai.api.nvidia.com/v1/genai/black-forest-labs/flux.1-dev";
 const NVIDIA_DEFAULT_MODEL: &str = "nvidia/nemotron-3.5-super-vl-120b-a12b";
-const NVIDIA_DEFAULT_VISION_MODEL: &str = "meta/muse-glimmer-30b";
+const NVIDIA_DEFAULT_VISION_MODEL: &str = "z-ai/glm-5.3-flash";
 
 /// Generate an image with FLUX.1-dev via NVIDIA's hosted NIM API (free tier).
 /// Returns decoded image bytes (JPEG, 1024x1024). Verified working Aug 22 2026

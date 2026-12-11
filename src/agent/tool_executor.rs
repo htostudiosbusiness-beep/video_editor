@@ -11768,7 +11768,7 @@ async fn execute_view_video_gemini(_args: &HashMap<String, Value>) -> String {
 }
 
 /// Review video against original requirements - WITH AppState (Claude version).
-/// Uses the 4-model fallback chain (NIM → Bedrock → Ollama/Gemma 4 → Gemini)
+/// Uses NIM GLM-5.3-Flash (video via sampled frames)
 /// for full native video analysis via render_review, plus FFmpeg-based QA.
 /// Build the narration timeline hint from the TTS artifact (Kokoro/Gemini/
 /// ElevenLabs). The TTS already measured every line, so AV sync no longer
@@ -11929,7 +11929,7 @@ async fn execute_review_video_with_state_claude(
     }
     review.push_str("\n");
 
-    // 2. Use the 4-model fallback chain for LLM-based review
+    // 2. Use the single approved QA model: NIM GLM-5.3-Flash
     let expected_hint = if !expected_features.is_empty() {
         format!(
             "\nEXPECTED FEATURES to verify: {}",
@@ -11976,7 +11976,7 @@ async fn execute_review_video_with_state_claude(
         }
     }
 
-    review.push_str(&format!("**LLM Review (4-model chain):**\n"));
+    review.push_str(&format!("**LLM Review (NIM GLM-5.3-Flash):**\n"));
     review.push_str(&format!("  • Score: {}/10\n", llm_review.score));
     review.push_str(&format!(
         "  • Verdict: {}\n",
@@ -12069,7 +12069,7 @@ async fn execute_review_video_claude(_args: &Value) -> String {
 }
 
 /// Review video against original requirements - WITH AppState (Gemini/Agent version).
-/// Uses the 4-model fallback chain for full native video analysis.
+/// Uses NIM GLM-5.3-Flash frame analysis for full video review.
 async fn execute_review_video_with_state_gemini(
     args: &HashMap<String, Value>,
     ctx: &ToolExecutionContext,
@@ -12135,7 +12135,7 @@ async fn execute_review_video_with_state_gemini(
     }
     review.push_str("\n");
 
-    // 2. Use the 4-model fallback chain for LLM-based review
+    // 2. Use the single approved QA model: NIM GLM-5.3-Flash
     let expected_hint = if !expected_features.is_empty() {
         format!(
             "\nEXPECTED FEATURES to verify: {}",
@@ -12182,7 +12182,7 @@ async fn execute_review_video_with_state_gemini(
         }
     }
 
-    review.push_str(&format!("**LLM Review (4-model chain):**\n"));
+    review.push_str(&format!("**LLM Review (NIM GLM-5.3-Flash):**\n"));
     review.push_str(&format!("  • Score: {}/10\n", llm_review.score));
     review.push_str(&format!(
         "  • Verdict: {}\n",

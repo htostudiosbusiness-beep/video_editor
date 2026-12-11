@@ -405,7 +405,7 @@ async fn main() {
     // image input (its answer lands in reasoning_content), so use Glimmer.
     let nvidia_nim_vision_client = std::env::var("NVIDIA_API_KEY").ok().map(|k| {
         let model = std::env::var("NVIDIA_NIM_VISION_MODEL")
-            .unwrap_or_else(|_| "meta/muse-glimmer-30b".to_string());
+            .unwrap_or_else(|_| "z-ai/glm-5.3-flash".to_string());
         tracing::info!("Initializing NVIDIA NIM vision client ({})...", model);
         nvidia_nim_client::NvidiaNimClient::with_model(k, model)
     });
