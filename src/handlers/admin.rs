@@ -63,6 +63,7 @@ pub fn admin_routes() -> Router {
             "/admin/monetization-guide",
             get(admin_monetization_guide_page),
         )
+        .route("/admin/opportunities", get(admin_opportunities_page))
         .route("/admin/revenue-ledger", get(admin_revenue_ledger_page))
         .route("/admin/payments", get(admin_payments_page))
         .route("/admin/how-it-works", get(admin_how_it_works_page))
@@ -475,6 +476,7 @@ pub async fn admin_dashboard() -> Html<String> {
             <li><a href="/admin/prospect-finder">🎯 Prospect Finder</a></li>
             <li><a href="/admin/email-logs">📧 Email Logs</a></li>
             <li><a href="/admin/monetization-guide">💰 Monetization Guide</a></li>
+            <li><a href="/admin/opportunities">🧭 Opportunity Platforms</a></li>
             <li><a href="/admin/revenue-ledger">💸 Revenue Ledger</a></li>
             <li><a href="/admin/payments">💳 Payments</a></li>
             <li><a href="/admin/zernio">📱 Social</a></li>
@@ -11890,6 +11892,188 @@ function togglePreview(id, streamUrl){
 pub async fn admin_monetization_guide_page() -> Html<&'static str> {
     Html(MONETIZATION_GUIDE_HTML)
 }
+
+pub async fn admin_opportunities_page() -> Html<&'static str> {
+    Html(OPPORTUNITY_PLATFORMS_HTML)
+}
+
+static OPPORTUNITY_PLATFORMS_HTML: &str = r###"<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Opportunity Platforms — VideoSync Admin</title>
+<style>
+:root{--bg:#07111d;--panel:#0b1626;--panel2:#0e1b2d;--line:rgba(148,163,184,.16);--text:#e5eefb;--muted:#9fb1cc;--blue:#4f8cff;--green:#22c55e;--amber:#fbbf24;--purple:#a78bfa;--red:#ef4444}
+*{box-sizing:border-box;margin:0;padding:0}
+body{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;background:radial-gradient(1200px 600px at 15% -10%,rgba(79,140,255,.12),transparent 60%),var(--bg);color:var(--text);min-height:100vh}
+a{color:inherit}
+.wrap{max-width:1240px;margin:0 auto;padding:28px 22px 60px}
+.top{display:flex;align-items:center;gap:14px;flex-wrap:wrap;margin-bottom:18px}
+.back{color:var(--muted);text-decoration:none;font-size:.86rem;padding:7px 11px;border:1px solid var(--line);border-radius:9px;background:rgba(255,255,255,.02)}
+.back:hover{color:var(--text);border-color:rgba(79,140,255,.5)}
+h1{font-size:1.55rem;letter-spacing:-.02em}
+.sub{color:var(--muted);font-size:.9rem;line-height:1.55;max-width:780px;margin-top:4px}
+.stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:12px;margin:20px 0}
+.stat{background:linear-gradient(180deg,rgba(255,255,255,.035),rgba(255,255,255,.015));border:1px solid var(--line);border-radius:14px;padding:14px 16px}
+.stat b{display:block;font-size:1.55rem;letter-spacing:-.03em}
+.stat span{font-size:.74rem;text-transform:uppercase;letter-spacing:.08em;color:var(--muted)}
+.active{display:flex;gap:18px;justify-content:space-between;align-items:flex-start;flex-wrap:wrap;background:linear-gradient(120deg,rgba(251,191,36,.12),rgba(167,139,250,.08));border:1px solid rgba(251,191,36,.35);border-radius:16px;padding:18px 20px;margin:0 0 22px}
+.active h2{font-size:1.02rem;margin-bottom:6px}
+.active p{color:var(--muted);font-size:.85rem;line-height:1.55;max-width:760px}
+.active .deadline{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:.8rem;color:var(--amber);white-space:nowrap}
+.btn{display:inline-flex;align-items:center;gap:7px;padding:9px 14px;border-radius:10px;background:var(--blue);color:white;text-decoration:none;font-size:.82rem;font-weight:700;border:1px solid transparent}
+.btn:hover{filter:brightness(1.08)}
+.btn.ghost{background:rgba(255,255,255,.04);border-color:var(--line);color:var(--text)}
+.toolbar{display:flex;gap:10px;flex-wrap:wrap;align-items:center;margin:18px 0 14px}
+.search{flex:1;min-width:240px;background:var(--panel);border:1px solid var(--line);border-radius:11px;padding:11px 13px;color:var(--text);font-size:.88rem;outline:none}
+.search:focus{border-color:rgba(79,140,255,.65);box-shadow:0 0 0 3px rgba(79,140,255,.13)}
+.chips{display:flex;gap:7px;flex-wrap:wrap}
+.chip{border:1px solid var(--line);background:rgba(255,255,255,.025);color:var(--muted);border-radius:999px;padding:7px 12px;font-size:.76rem;cursor:pointer}
+.chip:hover{color:var(--text);border-color:rgba(79,140,255,.5)}
+.chip.on{background:rgba(79,140,255,.18);color:#cfe0ff;border-color:rgba(79,140,255,.55)}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(285px,1fr));gap:14px}
+.card{background:linear-gradient(180deg,rgba(255,255,255,.035),rgba(255,255,255,.015));border:1px solid var(--line);border-radius:15px;padding:16px;display:flex;flex-direction:column;gap:10px;min-height:210px;transition:transform .18s ease,border-color .18s ease}
+.card:hover{transform:translateY(-2px);border-color:rgba(79,140,255,.42)}
+.card-top{display:flex;justify-content:space-between;gap:10px;align-items:flex-start}
+.card h3{font-size:.98rem;line-height:1.3}
+.badge{font-size:.66rem;font-weight:800;letter-spacing:.06em;text-transform:uppercase;padding:4px 8px;border-radius:999px;white-space:nowrap}
+.t1{background:rgba(34,197,94,.13);color:#86efac;border:1px solid rgba(34,197,94,.35)}
+.t2{background:rgba(79,140,255,.13);color:#93c5fd;border:1px solid rgba(79,140,255,.35)}
+.t3{background:rgba(167,139,250,.13);color:#c4b5fd;border:1px solid rgba(167,139,250,.35)}
+.t4{background:rgba(251,191,36,.12);color:#fcd34d;border:1px solid rgba(251,191,36,.3)}
+.desc{color:var(--muted);font-size:.82rem;line-height:1.55;flex:1}
+.tags{display:flex;gap:6px;flex-wrap:wrap}
+.tag{font-size:.68rem;color:#b8c7dd;background:rgba(255,255,255,.04);border:1px solid var(--line);border-radius:6px;padding:3px 7px}
+.card-actions{display:flex;justify-content:space-between;align-items:center;gap:8px;margin-top:2px}
+.type{font-size:.7rem;color:var(--muted)}
+.empty{grid-column:1/-1;text-align:center;color:var(--muted);padding:40px;border:1px dashed var(--line);border-radius:14px}
+.note{margin-top:24px;color:var(--muted);font-size:.76rem;line-height:1.6;border-top:1px solid var(--line);padding-top:16px}
+@media(max-width:640px){.wrap{padding:18px 14px 40px}h1{font-size:1.3rem}.active{padding:15px}.grid{grid-template-columns:1fr}}
+@media(prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important}}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="top">
+    <a class="back" href="/admin/dashboard">← Dashboard</a>
+    <div>
+      <h1>🧭 Opportunity Platforms</h1>
+      <p class="sub">Curated bounty, contest, and freelance platforms where VideoSync Studio can sell animation, video, and content services. HireInCrypto is an aggregator — always apply on the original platform.</p>
+    </div>
+  </div>
+
+  <div class="stats">
+    <div class="stat"><b id="totalCount">0</b><span>Platforms</span></div>
+    <div class="stat"><b id="tier1Count">0</b><span>Tier 1 fits</span></div>
+    <div class="stat"><b id="activeCount">1</b><span>Active bounty</span></div>
+    <div class="stat"><b>USDC</b><span>Primary payout</span></div>
+  </div>
+
+  <div class="active">
+    <div>
+      <h2>🔥 Active: Raenest Global Bounty — Writing, Video &amp; Animation</h2>
+      <p>Superteam Earn · $13,000 USDC pool · Track C animation · requires a Raenest account, referral link, product-usage proof, and publishing on X, Instagram, YouTube, and TikTok. Top five are 50% quality / 50% verified referrals; 20 random $330 winners.</p>
+    </div>
+    <div style="display:flex;flex-direction:column;gap:9px;align-items:flex-end">
+      <span class="deadline">Deadline: Dec 13, 2026 · 22:59 UTC</span>
+      <a class="btn" href="https://superteam.fun/earn/listing/the-raenest-global-bounty-writing-video-and-animation" target="_blank" rel="noopener noreferrer">Open official listing ↗</a>
+    </div>
+  </div>
+
+  <div class="toolbar">
+    <input id="search" class="search" type="search" placeholder="Search platforms, categories, or skills…" aria-label="Search platforms">
+    <div class="chips" id="chips"></div>
+  </div>
+
+  <div class="grid" id="grid"></div>
+
+  <p class="note">Curated December 11, 2026. Platform fees, deadlines, eligibility, and AI-content rules change — verify the current terms on the original site before applying or submitting. Tier 1 = strongest direct fit for VideoSync; Tier 4 = adjacent/UGC or general marketplace.</p>
+</div>
+
+<script>
+const PLATFORMS = [
+  {name:"Superteam Earn", category:"Web3 bounties", tier:1, type:"Bounty / contest", url:"https://superteam.fun/earn/category/content", desc:"Solana/Web3 content, design, video, and animation bounties paid in USDC. Best direct-fit channel for a crypto-native video studio.", tags:["Content","Video","Animation","USDC"]},
+  {name:"Superteam Bounties", category:"Web3 bounties", tier:1, type:"Bounty board", url:"https://superteam.fun/earn/bounties", desc:"Live Web3 bounties across content, design, and dev. Filter by Content; check deadlines and human-only/agent rules.", tags:["Bounties","Content","Global"]},
+  {name:"Tongal", category:"Brand video", tier:1, type:"Brand contest", url:"https://tongal.com/projects", desc:"Brand video and animation briefs from LEGO, NBCUniversal, and other large advertisers. Pitch or contest format; strong portfolio play.", tags:["Brand","Animation","Video"]},
+  {name:"Vidsy", category:"Brand video", tier:1, type:"Creator network", url:"https://creator.vidsy.co/register", desc:"Motion design and short-form video ads for global brands. Apply to briefs; paid per project; strong fit for motion-design reels.", tags:["Motion","Ads","Brand"]},
+  {name:"Genero", category:"Brand video", tier:1, type:"Creative network", url:"https://genero.com", desc:"On-demand brand video and content projects for enterprise clients; curated creative network.", tags:["Brand","Video","Enterprise"]},
+  {name:"MOFILM", category:"Brand video", tier:1, type:"Brand contest", url:"https://mofilm.com", desc:"Global brand video competitions with high production values; good for portfolio and occasional prizes.", tags:["Brand","Contest","Video"]},
+  {name:"Userfarm", category:"Brand video", tier:1, type:"Brand contest", url:"https://userfarm.com", desc:"Crowdsourced brand video contests; global creator community; prize-based campaigns.", tags:["Brand","Contest","Video"]},
+  {name:"Twine", category:"Creative freelance", tier:1, type:"Freelance marketplace", url:"https://www.twine.net", desc:"Creative freelance marketplace with video, animation, and design projects; direct client work.", tags:["Freelance","Video","Animation"]},
+  {name:"Contra", category:"Creative freelance", tier:1, type:"Freelance marketplace", url:"https://contra.com", desc:"Commission-free freelance platform; portfolio-led discovery for video, motion, and design.", tags:["Freelance","Portfolio","Video"]},
+  {name:"Dework", category:"Web3 bounties", tier:2, type:"DAO bounties", url:"https://dework.xyz", desc:"Web3 DAO tasks and bounties; content/design work appears alongside dev tasks.", tags:["DAO","Bounties","Web3"]},
+  {name:"Gitcoin", category:"Web3 bounties", tier:2, type:"Grants / bounties", url:"https://gitcoin.co", desc:"Open-source grants and bounties; occasional design/content work, mostly dev-heavy.", tags:["Grants","Web3","Open source"]},
+  {name:"Layer3", category:"Web3 bounties", tier:2, type:"Quests / bounties", url:"https://layer3.xyz", desc:"Web3 quests and campaigns; useful for community/content experiments, not core video contracts.", tags:["Quests","Web3"]},
+  {name:"Questbook", category:"Web3 bounties", tier:2, type:"Grants / bounties", url:"https://questbook.xyz", desc:"Web3 grants and bounty programs; content and community work occasionally listed.", tags:["Grants","Web3"]},
+  {name:"HireInCrypto", category:"Discovery", tier:2, type:"Aggregator", url:"https://www.hireincrypto.com/gigs", desc:"Aggregates Web3 gigs from Superteam, Twine, Upwork, and others. Use for discovery; apply at the source.", tags:["Aggregator","Web3","Gigs"]},
+  {name:"Motionographer Jobs", category:"Portfolio / inbound", tier:3, type:"Job board", url:"https://motionographer.com/jobs", desc:"Motion-design and animation job board; strong for inbound credibility and full-time/contract roles.", tags:["Motion","Jobs","Portfolio"]},
+  {name:"Behance Jobs", category:"Portfolio / inbound", tier:3, type:"Job board", url:"https://www.behance.net/joblist", desc:"Creative job board attached to Behance portfolios; good for inbound and full-time roles.", tags:["Portfolio","Design","Jobs"]},
+  {name:"Dribbble Jobs", category:"Portfolio / inbound", tier:3, type:"Job board", url:"https://dribbble.com/jobs", desc:"Design and motion job board; portfolio-first discovery.", tags:["Design","Motion","Jobs"]},
+  {name:"Working Not Working", category:"Portfolio / inbound", tier:3, type:"Creative network", url:"https://workingnotworking.com", desc:"Curated creative network for freelance and full-time opportunities.", tags:["Creative","Freelance"]},
+  {name:"The Dots", category:"Portfolio / inbound", tier:3, type:"Creative network", url:"https://the-dots.com", desc:"Creative industry network with jobs and project briefs.", tags:["Creative","Network"]},
+  {name:"Creativepool", category:"Portfolio / inbound", tier:3, type:"Creative network", url:"https://creativepool.com", desc:"Creative industry jobs, awards, and portfolio exposure.", tags:["Creative","Jobs"]},
+  {name:"ProductionHUB", category:"Production", tier:3, type:"Production marketplace", url:"https://www.productionhub.com", desc:"Film, video, and production crew marketplace; useful for production-adjacent work.", tags:["Production","Video"]},
+  {name:"Staff Me Up", category:"Production", tier:3, type:"Production jobs", url:"https://staffmeup.com", desc:"Film and TV production job board; mostly crew roles, not animation bounties.", tags:["Production","Crew"]},
+  {name:"Upwork", category:"General marketplace", tier:4, type:"Freelance marketplace", url:"https://www.upwork.com", desc:"Large general marketplace; high competition. Useful for direct clients and retainers.", tags:["Freelance","General"]},
+  {name:"Fiverr Pro", category:"General marketplace", tier:4, type:"Freelance marketplace", url:"https://pro.fiverr.com", desc:"Productized creative services; strong for fixed-scope motion/video packages.", tags:["Freelance","Productized"]},
+  {name:"Freelancer.com", category:"General marketplace", tier:4, type:"Freelance marketplace", url:"https://www.freelancer.com", desc:"General marketplace with contests; high price pressure.", tags:["Freelance","Contests"]},
+  {name:"Braintrust", category:"General marketplace", tier:4, type:"Talent network", url:"https://www.usebraintrust.com", desc:"Vetted talent network with no client fees; more enterprise/tech-focused.", tags:["Talent","Enterprise"]},
+  {name:"Toptal", category:"General marketplace", tier:4, type:"Talent network", url:"https://www.toptal.com", desc:"Vetted network; harder to enter; higher-end clients.", tags:["Talent","Enterprise"]},
+  {name:"PeoplePerHour", category:"General marketplace", tier:4, type:"Freelance marketplace", url:"https://www.peopleperhour.com", desc:"Legacy freelance marketplace; use only as a fallback while the studio builds direct channels.", tags:["Legacy","Freelance"]},
+  {name:"Billo", category:"UGC / short-form", tier:4, type:"UGC network", url:"https://billo.app", desc:"UGC video ads; adjacent to motion/video services, not animation-first.", tags:["UGC","Ads"]},
+  {name:"Insense", category:"UGC / short-form", tier:4, type:"UGC network", url:"https://insense.pro", desc:"Creator/UGC campaigns for brands; short-form video focus.", tags:["UGC","Brand"]},
+  {name:"Aspire", category:"UGC / short-form", tier:4, type:"Creator platform", url:"https://www.aspire.io", desc:"Influencer and creator marketing platform; UGC/short-form, not animation.", tags:["UGC","Influencer"]},
+  {name:"#paid", category:"UGC / short-form", tier:4, type:"Creator platform", url:"https://hashtagpaid.com", desc:"Creator marketing campaigns; short-form/UGC focus.", tags:["UGC","Creator"]},
+  {name:"Trend", category:"UGC / short-form", tier:4, type:"UGC marketplace", url:"https://www.trend.io", desc:"UGC video marketplace for brands; not animation-first.", tags:["UGC","Video"]}
+];
+
+const CATEGORIES = ["All", ...Array.from(new Set(PLATFORMS.map(p => p.category)))];
+let activeCategory = "All";
+let query = "";
+
+const grid = document.getElementById("grid");
+const chips = document.getElementById("chips");
+const search = document.getElementById("search");
+document.getElementById("totalCount").textContent = PLATFORMS.length;
+document.getElementById("tier1Count").textContent = PLATFORMS.filter(p => p.tier === 1).length;
+
+function esc(v){return String(v).replace(/[&<>"']/g, s => ({"&":"&amp;","<":"&lt;",">":"&gt;","\"":"&quot;","'":"&#39;"}[s]));}
+
+function renderChips(){
+  chips.innerHTML = CATEGORIES.map(c => `<button class="chip ${c===activeCategory?"on":""}" data-cat="${esc(c)}">${esc(c)}</button>`).join("");
+  chips.querySelectorAll(".chip").forEach(b => b.addEventListener("click", () => { activeCategory = b.dataset.cat; renderChips(); render(); }));
+}
+
+function render(){
+  const q = query.trim().toLowerCase();
+  const rows = PLATFORMS.filter(p => {
+    const catOk = activeCategory === "All" || p.category === activeCategory;
+    const hay = (p.name+" "+p.category+" "+p.type+" "+p.desc+" "+p.tags.join(" ")).toLowerCase();
+    return catOk && (!q || hay.includes(q));
+  });
+  if(!rows.length){ grid.innerHTML = `<div class="empty">No platforms match that search.</div>`; return; }
+  grid.innerHTML = rows.map(p => `
+    <article class="card">
+      <div class="card-top">
+        <h3>${esc(p.name)}</h3>
+        <span class="badge t${p.tier}">Tier ${p.tier}</span>
+      </div>
+      <div class="type">${esc(p.type)} · ${esc(p.category)}</div>
+      <p class="desc">${esc(p.desc)}</p>
+      <div class="tags">${p.tags.map(t => `<span class="tag">${esc(t)}</span>`).join("")}</div>
+      <div class="card-actions">
+        <span class="type">${p.tier === 1 ? "Priority fit" : p.tier === 2 ? "Discovery / niche" : p.tier === 3 ? "Portfolio / inbound" : "Fallback / adjacent"}</span>
+        <a class="btn ${p.tier === 1 ? "" : "ghost"}" href="${esc(p.url)}" target="_blank" rel="noopener noreferrer">Open ↗</a>
+      </div>
+    </article>`).join("");
+}
+
+search.addEventListener("input", e => { query = e.target.value; render(); });
+renderChips(); render();
+</script>
+</body>
+</html>"###;
 
 static MONETIZATION_GUIDE_HTML: &str = r###"<!DOCTYPE html>
 <html lang="en">
