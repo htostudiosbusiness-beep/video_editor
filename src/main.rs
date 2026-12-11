@@ -396,16 +396,16 @@ async fn main() {
     // NVIDIA NIM — text + tool-calling model (free tier; verified working).
     let nvidia_nim_client = std::env::var("NVIDIA_API_KEY").ok().map(|k| {
         let model = std::env::var("NVIDIA_NIM_MODEL")
-            .unwrap_or_else(|_| "nvidia/nemotron-3.5-super-vl-120b-a12b".to_string());
+            .unwrap_or_else(|_| "z-ai/glm-5.3-flash".to_string());
         tracing::info!("Initializing NVIDIA NIM text client ({})...", model);
         nvidia_nim_client::NvidiaNimClient::with_model(k, model)
     });
 
-    // NVIDIA NIM — vision model. super-vl returns 200 with null content on
-    // image input (its answer lands in reasoning_content), so use Glimmer.
+    // NVIDIA NIM — vision model for the QA visual-evidence pass. Omni accepts
+    // image input; GLM-5.3-Flash makes the final QA verdict from its report.
     let nvidia_nim_vision_client = std::env::var("NVIDIA_API_KEY").ok().map(|k| {
         let model = std::env::var("NVIDIA_NIM_VISION_MODEL")
-            .unwrap_or_else(|_| "z-ai/glm-5.3-flash".to_string());
+            .unwrap_or_else(|_| "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning".to_string());
         tracing::info!("Initializing NVIDIA NIM vision client ({})...", model);
         nvidia_nim_client::NvidiaNimClient::with_model(k, model)
     });

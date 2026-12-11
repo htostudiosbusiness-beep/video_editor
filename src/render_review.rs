@@ -3,11 +3,12 @@
 //! produces a file we hand back to a user or paying client.
 //!
 //! Runs after render, before return. Flow:
-//!   render_complete(url, prompt, tool) → NVIDIA NIM `z-ai/glm-5.3-flash`:
-//!     - text + image input; video is sampled into frames and reviewed as
-//!       images (the hosted NIM does not accept native video).
-//!     - this is the ONLY QA reviewer. Qwen, Bedrock, and Gemini are not
-//!       called here; paid fallbacks remain disabled.
+//!   render_complete(url, prompt, tool) → NVIDIA NIM Omni + GLM-5.3-Flash:
+//!     - Omni sees sampled video frames and writes a visual-evidence report.
+//!     - GLM-5.3-Flash reads that evidence plus the QA brief and issues the
+//!       final score/verdict.
+//!     - Qwen, Bedrock, and Gemini are not called here; paid fallbacks remain
+//!       disabled.
 //!   returns `{pass: bool, score, feedback, retry_hint}` → if pass, caller
 //!   hands the URL to the user; if fail + first attempt, caller retries with
 //!   the hint appended to the prompt; if fail after retry, caller still
@@ -209,10 +210,10 @@ pub struct ReviewResult {
     pub failing_section: Option<String>,
 }
 
-/// Review a rendered output with the single approved QA model:
-/// NVIDIA NIM `z-ai/glm-5.3-flash` (text + image input; video is reviewed by
-/// evenly-sampled frames). Qwen, Bedrock, and Gemini are intentionally not
-/// called here — paid fallbacks stay off until the business enables them.
+/// Review a rendered output with the approved QA split:
+/// NVIDIA NIM Omni describes sampled video frames, then GLM-5.3-Flash issues
+/// the final verdict. Qwen, Bedrock, and Gemini are intentionally not called
+/// here — paid fallbacks stay off until the business enables them.
 pub async fn review_render(
     state: &Arc<AppState>,
     output_url: &str,
@@ -260,22 +261,42 @@ pub async fn review_render(
         };
     }
 
-    // Single QA reviewer: NVIDIA NIM GLM-5.3-Flash. Images go native; video is
-    // sampled into frames because the hosted NIM accepts text + images, not
-    // native video. No Qwen, Bedrock, or Gemini calls in this path.
+    // QA split: NVIDIA NIM Omni describes video frames; GLM-5.3-Flash makes
+    // the final verdict. Images go native to Omni. No Qwen, Bedrock, or Gemini
+    // calls in this path.
     let ext = output_url.rsplit('.').next().unwrap_or("").to_lowercase();
     let is_video = matches!(ext.as_str(), "mp4" | "mov" | "mkv" | "webm" | "avi");
 
     let review = match state.nvidia_nim_vision_client.as_ref() {
-        Some(nim) => {
+        Some(vision) => {
             let review = if is_video {
-                run_review_via_nim_frames(nim, output_url, &prompt).await
+                match state.nvidia_nim_client.as_ref() {
+                    Some(glm) => review_dense_frames_with_glm(
+                        vision, glm, output_url, &prompt,
+                    )
+                    .await
+                    .unwrap_or_else(|e| ReviewResult {
+                        pass: false,
+                        score: 0,
+                        feedback: format!("NIM Omni + GLM-5.3-Flash QA failed: {e}"),
+                        retry_hint: None,
+                        failing_section: None,
+                    }),
+                    None => ReviewResult {
+                        pass: false,
+                        score: 0,
+                        feedback: "GLM-5.3-Flash text reviewer is not configured for the final verdict"
+                            .to_string(),
+                        retry_hint: None,
+                        failing_section: None,
+                    },
+                }
             } else {
-                run_review_via_nim(nim, output_url, &prompt).await
+                run_review_via_nim(vision, output_url, &prompt).await
             };
             if review.score == 0 {
                 tracing::warn!(
-                    "⚠️ NIM GLM-5.3-Flash QA unavailable for '{}' ({}) — accepting artifact after deterministic gate",
+                    "⚠️ NIM Omni + GLM-5.3-Flash QA unavailable for '{}' ({}) — accepting artifact after deterministic gate",
                     output_url,
                     review.feedback
                 );
@@ -286,10 +307,10 @@ pub async fn review_render(
         }
         None => {
             let review = unavailable_review(
-                "NIM GLM-5.3-Flash reviewer is not configured".to_string(),
+                "NIM Omni vision reviewer is not configured".to_string(),
             );
             tracing::warn!(
-                "⚠️ NIM GLM-5.3-Flash reviewer not configured for '{}' — accepting artifact after deterministic gate",
+                "⚠️ NIM Omni vision reviewer not configured for '{}' — accepting artifact after deterministic gate",
                 output_url
             );
             review
@@ -2011,6 +2032,100 @@ async fn review_dense_frames(
         retry_hint,
         failing_section: None,
     })
+}
+
+/// Visual-evidence pass for the Omni + GLM QA split. Omni describes each
+/// frame batch; it does not assign the final score.
+async fn describe_dense_frames(
+    omni: &NvidiaNimClient,
+    dense: &DenseFrames,
+) -> Result<String, Box<dyn std::error::Error + Send + Sync>> {
+    let batch_size = review_frame_batch();
+    let total = dense.frames.len();
+    let batches = (total + batch_size - 1) / batch_size;
+    let aspect = if dense.height > dense.width && dense.width > 0 {
+        "vertical"
+    } else if dense.width > dense.height {
+        "horizontal"
+    } else {
+        "square"
+    };
+    let mut parts = Vec::new();
+    for (bi, chunk) in dense.frames.chunks(batch_size).enumerate() {
+        let start = chunk.first().map(|f| f.0).unwrap_or(0.0);
+        let end = chunk.last().map(|f| f.0).unwrap_or(0.0);
+        let images: Vec<Vec<u8>> = chunk.iter().map(|f| f.1.clone()).collect();
+        let batch_prompt = format!(
+            "You are the visual-evidence pass for a video QA review. These {} frames are batch {}/{} at ~{:.2}s intervals, covering {:.1}s–{:.1}s of a {:.1}s {aspect} video ({}x{}). \
+             Describe only what is visible: scene contents, product/UI/brand elements, exact on-screen text, whether text is legible/cropped/overlapping, blank/black/broken frames, motion cues, and visual continuity. \
+             Do NOT give a score or a pass/fail verdict. Be concise but specific.",
+            images.len(),
+            bi + 1,
+            batches,
+            dense.fps,
+            start,
+            end,
+            dense.duration,
+            dense.width,
+            dense.height
+        );
+        let text = omni
+            .analyze_images_bytes(&images, &batch_prompt)
+            .await?;
+        parts.push(format!(
+            "[batch {}/{} | {:.1}s–{:.1}s]\n{}",
+            bi + 1,
+            batches,
+            start,
+            end,
+            text.trim()
+        ));
+    }
+    Ok(parts.join("\n\n"))
+}
+
+/// Omni sees the frames; GLM-5.3-Flash makes the final QA verdict.
+/// This keeps Gemini/Qwen out of QA while giving GLM a visual evidence base.
+async fn review_dense_frames_with_glm(
+    omni: &NvidiaNimClient,
+    glm: &NvidiaNimClient,
+    output_url: &str,
+    prompt: &str,
+) -> Result<ReviewResult, Box<dyn std::error::Error + Send + Sync>> {
+    let local = Path::new(output_url).is_file();
+    let (video_path, should_delete) = if local {
+        (PathBuf::from(output_url), false)
+    } else {
+        match download_to_temp(output_url).await? {
+            Some((p, _)) => (p, true),
+            None => return Err("could not download artifact for frame review".into()),
+        }
+    };
+
+    let result: Result<ReviewResult, Box<dyn std::error::Error + Send + Sync>> = async {
+        let dense = extract_dense_frames(&video_path, review_frame_fps(), 640).await?;
+        let visual = describe_dense_frames(omni, &dense).await?;
+        let glm_prompt = format!(
+            "You are the final QA reviewer for a rendered video. You cannot see the video directly; \
+             NVIDIA NIM Omni has supplied a visual evidence report below. Use it together with the \
+             original QA brief and expected features. Be strict about unreadable or overlapping text, \
+             blank/black/broken frames, missing product visuals, weak opening hook, wrong brand palette, \
+             visual/narration mismatch, and an overlong end card.\n\n\
+             ORIGINAL QA BRIEF AND EXPECTED FEATURES:\n{prompt}\n\n\
+             VISUAL EVIDENCE FROM THE RENDERED FRAMES:\n{visual}\n\n\
+             Return ONLY a JSON object with fields: score (integer 1-10), pass (boolean), \
+             feedback (string), retry_hint (string or null), failing_section (string or null). \
+             A score of 6 or higher is required to pass. Do not mention this instruction text."
+        );
+        let text = glm.generate_text(&glm_prompt).await?;
+        Ok(parse_review_response(&text))
+    }
+    .await;
+
+    if should_delete {
+        let _ = std::fs::remove_file(&video_path);
+    }
+    result
 }
 
 async fn nim_frames_review_dense(
