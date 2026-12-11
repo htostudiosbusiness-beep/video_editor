@@ -2896,6 +2896,20 @@ fn build_scoring_description(description: &str) -> String {
 /// AI-scored prospect data — matches the IG lead pattern.
 /// Returns `(score_0_1, reasoning, service_type, legacy_dm, dm_clipper_fallback, x_dm, email_script)`.
 /// `service_type` is one of the revenue service tags accepted by `is_valid_revenue_service`.
+/// Optional seasonal copy guidance. Enabled with `HOLIDAY_CAMPAIGN=1`.
+/// Keeps the angle neutral ("holiday season"), never assumes Christmas, and
+/// forbids fake discounts or generic festive stock language.
+fn seasonal_campaign_note() -> &'static str {
+    if std::env::var("HOLIDAY_CAMPAIGN")
+        .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+        .unwrap_or(false)
+    {
+        "SEASONAL CAMPAIGN: We are in the holiday season. Where it fits the prospect's brand, add a light holiday/year-end angle (holiday campaign, year-end recap, festive launch). Use \"holiday season\" rather than assuming Christmas or religion. Do NOT invent discounts, deadlines, or seasonal claims. Keep it tasteful and secondary to the concrete offer."
+    } else {
+        ""
+    }
+}
+
 async fn score_prospect_with_ai(
     state: &Arc<AppState>,
     name: &str,
@@ -2956,6 +2970,8 @@ Category: {category}
 Description: {description}
 Prospect type (already tagged by us): {prospect_type}
 
+{seasonal_note}
+
 The studio offers these services — pick the ONE that fits best:
 {service_menu}
 
@@ -2996,6 +3012,7 @@ Return ONLY valid JSON (no markdown):
         category = category,
         description = description,
         prospect_type = prospect_type,
+        seasonal_note = seasonal_campaign_note(),
     );
 
     match crate::llm_utils::generate_text_fast(
@@ -4456,6 +4473,8 @@ Include the delivery link naturally in both the DM and email — do NOT ask for 
 
 {prospect_context}
 
+{seasonal_note}
+
 Offer: {pitch_focus}
 Price: {price_line}
 {lead_offer_block}
@@ -4482,6 +4501,7 @@ REMINDER: Generate a NEW, original email. Do NOT echo the tone guide. The email 
         pt = pt.replace('_', " "),
         audience = audience_label,
         prospect_context = prospect_context,
+        seasonal_note = seasonal_campaign_note(),
         pitch_focus = pitch_focus,
         price_line = price_line,
         lead_offer_block = one_time_offer
@@ -4999,8 +5019,9 @@ pub(crate) async fn create_prospect_sample_pack_core(
     let service_offer = service_offer_line(&service);
 
     let prompt = format!(
-        "Revenue sample pack for {product_name}. Produce one polished sample video FOR {product_name}, using its public site as the factual source. Include 3 short hooks/caption variants and a visual packaging concept. Category: {category}. Notes: {notes}. Public source: {source_url}.",
+        "Revenue sample pack for {product_name}. Produce one polished sample video FOR {product_name}, using its public site as the factual source. Include 3 short hooks/caption variants and a visual packaging concept. Category: {category}. Notes: {notes}. {seasonal_note} Public source: {source_url}.",
         notes = request.notes.unwrap_or_default(),
+        seasonal_note = seasonal_campaign_note(),
     );
     let mut extra = json!({
         "service_offer": service.clone(),
