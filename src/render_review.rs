@@ -2069,9 +2069,25 @@ async fn describe_dense_frames(
             dense.width,
             dense.height
         );
-        let text = omni
-            .analyze_images_bytes(&images, &batch_prompt)
-            .await?;
+        let mut text = None;
+        let mut last_err = None;
+        for attempt in 0..3u64 {
+            match omni.analyze_images_bytes(&images, &batch_prompt).await {
+                Ok(t) => {
+                    text = Some(t);
+                    break;
+                }
+                Err(e) => {
+                    last_err = Some(e);
+                    if attempt < 2 {
+                        tokio::time::sleep(Duration::from_secs(4 * (attempt + 1))).await;
+                    }
+                }
+            }
+        }
+        let text = text.ok_or_else(|| {
+            last_err.unwrap_or_else(|| "Omni visual batch produced no response".into())
+        })?;
         parts.push(format!(
             "[batch {}/{} | {:.1}s–{:.1}s]\n{}",
             bi + 1,
