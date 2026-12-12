@@ -2105,6 +2105,7 @@ async fn review_dense_frames_with_glm(
     let result: Result<ReviewResult, Box<dyn std::error::Error + Send + Sync>> = async {
         let dense = extract_dense_frames(&video_path, review_frame_fps(), 640).await?;
         let visual = describe_dense_frames(omni, &dense).await?;
+        let visual_short: String = visual.chars().take(6000).collect();
         let glm_prompt = format!(
             "You are the final QA reviewer for a rendered video. You cannot see the video directly; \
              NVIDIA NIM Omni has supplied a visual evidence report below. Use it together with the \
@@ -2112,13 +2113,51 @@ async fn review_dense_frames_with_glm(
              blank/black/broken frames, missing product visuals, weak opening hook, wrong brand palette, \
              visual/narration mismatch, and an overlong end card.\n\n\
              ORIGINAL QA BRIEF AND EXPECTED FEATURES:\n{prompt}\n\n\
-             VISUAL EVIDENCE FROM THE RENDERED FRAMES:\n{visual}\n\n\
+             VISUAL EVIDENCE FROM THE RENDERED FRAMES:\n{visual_short}\n\n\
              Return ONLY a JSON object with fields: score (integer 1-10), pass (boolean), \
              feedback (string), retry_hint (string or null), failing_section (string or null). \
              A score of 6 or higher is required to pass. Do not mention this instruction text."
         );
-        let text = glm.generate_text(&glm_prompt).await?;
-        Ok(parse_review_response(&text))
+
+        // GLM text can exceed the gateway's long-request limit on a large
+        // visual report. Bound it; if it fails, Omni's visual review still
+        // gives us a real score instead of a fail-open 0.
+        let glm_result = tokio::time::timeout(
+            Duration::from_secs(180),
+            glm.generate_text(&glm_prompt),
+        )
+        .await;
+
+        match glm_result {
+            Ok(Ok(text)) => {
+                let review = parse_review_response(&text);
+                if review.score > 0 {
+                    return Ok(review);
+                }
+                let mut fallback = review_dense_frames(omni, &dense, prompt).await?;
+                fallback.feedback = format!(
+                    "GLM verdict unavailable (invalid JSON); Omni visual review: {}",
+                    fallback.feedback
+                );
+                Ok(fallback)
+            }
+            Ok(Err(e)) => {
+                let mut fallback = review_dense_frames(omni, &dense, prompt).await?;
+                fallback.feedback = format!(
+                    "GLM verdict unavailable ({}); Omni visual review: {}",
+                    e, fallback.feedback
+                );
+                Ok(fallback)
+            }
+            Err(_) => {
+                let mut fallback = review_dense_frames(omni, &dense, prompt).await?;
+                fallback.feedback = format!(
+                    "GLM verdict timed out after 180s; Omni visual review: {}",
+                    fallback.feedback
+                );
+                Ok(fallback)
+            }
+        }
     }
     .await;
 
